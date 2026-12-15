@@ -18,6 +18,12 @@
               <el-link type="primary" @click="$router.push(`/items/${row.itemId}`)">
                 {{ row.itemTitle }}
               </el-link>
+              <div v-if="row.itemLostRecoveredAt" class="item-hint ok">
+                已找回 · {{ formatTime(row.itemLostRecoveredAt) }}，请线下到站取件
+              </div>
+              <div v-else-if="row.itemStatus === 8" class="item-hint">
+                该件已判丢失<template v-if="row.itemLostAt"> · {{ formatTime(row.itemLostAt) }}</template>，找回后站点会通知你
+              </div>
             </template>
           </el-table-column>
           <el-table-column prop="answer" label="我的答案" min-width="180" show-overflow-tooltip />
@@ -31,9 +37,10 @@
               <span v-else>-</span>
             </template>
           </el-table-column>
-          <el-table-column prop="applyStatus" label="状态" width="110">
+          <el-table-column prop="applyStatus" label="状态" width="130">
             <template #default="{ row }">
-              <el-tag size="small" :type="CLAIM_STATUS_MAP[row.applyStatus]?.type || 'info'">
+              <el-tag v-if="lostTerminated(row)" size="small" type="info">物品丢失 · 终止</el-tag>
+              <el-tag v-else size="small" :type="CLAIM_STATUS_MAP[row.applyStatus]?.type || 'info'">
                 {{ CLAIM_STATUS_MAP[row.applyStatus]?.text || '未知' }}
               </el-tag>
             </template>
@@ -41,12 +48,24 @@
           <el-table-column prop="createdAt" label="申请时间" width="160">
             <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="280" fixed="right">
+          <el-table-column label="操作" width="320" fixed="right">
             <template #default="{ row }">
               <!-- 已通过待取件：失主到现场后自己操作 -->
               <template v-if="row.applyStatus === 4">
                 <el-alert type="warning" :closable="false" style="margin-bottom: 8px">
                   请前往投放点自行找物核对：找到本人物品→上传签字合影确认领取；现场找不到实物→报站点核查；不是本人→取消认领
+                  <div v-if="row.isValuable === 1 && row.pickupCode" class="locker-box">
+                    <div class="locker-line">
+                      <span class="locker-label">储物柜</span>
+                      <b class="locker-no">{{ row.lockerNo || '到站由负责人开柜' }}</b>
+                      <span class="locker-label">取件码</span>
+                      <b class="locker-code">{{ row.pickupCode }}</b>
+                    </div>
+                    <div class="locker-tip">只发给你本人：到柜输入取件码即可开柜，取件后失效；柜号对不上先找站点负责人，别硬输。</div>
+                  </div>
+                  <div v-if="row.reviewedByAdmin === 1" class="proxy-hint">
+                    本单由管理员代审：取件完成后不发认领积分，拾获方奖励照常。
+                  </div>
                   <div class="station-contact">
                     <span class="sc-point">
                       <el-icon><Location /></el-icon>
@@ -71,12 +90,19 @@
                   </el-button>
                 </div>
               </template>
+              <el-alert v-else-if="row.applyStatus === 2 && lostTerminated(row)" type="info" :closable="false" style="margin-bottom: 6px">
+                {{ row.rejectReason || '物品丢失，本次认领终止' }}
+                <div style="margin-top: 4px; color: #606266">
+                  这不是你的责任：不计驳回次数、不扣诚信分。
+                </div>
+              </el-alert>
+              <el-alert v-else-if="row.applyStatus === 2" type="error" :closable="false" style="margin-bottom: 6px">
+                本次申请未通过：{{ row.rejectReason || '站点未通过本次认领' }}
+              </el-alert>
               <el-alert v-else-if="row.applyStatus === 1" type="info" :closable="false" style="margin-bottom: 6px">
-                已领取成功。自领取日起 7 天内为保障期：如有物品不符、调监控核对等需求可申诉；
-                <span v-if="warrantyDeadline(row)">保障截止 {{ warrantyDeadline(row) }}，逾期将无法再申请调取监控或系统申诉。</span>
+                已领取成功<span v-if="warrantyDeadline(row)"> · 保障期至 {{ warrantyDeadline(row) }}</span>
                 <div style="margin-top: 4px; color: #e6a23c">
-                  若已领取后发现不是自己的物品：请在保障期内到「反馈中心」发起「物品不符」申诉；申诉通过后物品转为「待归还」，
-                  请将实物送回原投放点，站点确认「归还入库」后物品重新公开，真正的失主才能继续认领。
+                  不是自己的？保障期内到「反馈中心」发起「物品不符」申诉，通过后送回站点即重新公开。
                 </div>
               </el-alert>
               <span v-else class="no-action">-</span>
@@ -170,11 +196,13 @@
                 <el-table-column prop="createdAt" label="申请时间" width="160">
                   <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
                 </el-table-column>
-                <el-table-column prop="applyStatus" label="状态" width="100">
+                <el-table-column prop="applyStatus" label="状态" width="130">
                   <template #default="{ row }">
-                    <el-tag size="small" :type="CLAIM_STATUS_MAP[row.applyStatus]?.type || 'info'">
+                    <el-tag v-if="lostTerminated(row)" size="small" type="info">物品丢失 · 终止</el-tag>
+                    <el-tag v-else size="small" :type="CLAIM_STATUS_MAP[row.applyStatus]?.type || 'info'">
                       {{ CLAIM_STATUS_MAP[row.applyStatus]?.text || '未知' }}
                     </el-tag>
+                    <el-tag v-if="row.reviewedByAdmin === 1" size="small" type="warning" style="margin-left: 4px">管理员代审</el-tag>
                   </template>
                 </el-table-column>
                 <el-table-column label="操作" width="150">
@@ -266,6 +294,10 @@ const formatTime = (time?: string | null) => {
   if (!time) return '-'
   return time.replace('T', ' ').slice(0, 16)
 }
+
+/** 因物品丢失而终止的申请：状态仍存在库里为「驳回」，但对失主不归责 */
+const lostTerminated = (row: ClaimApply): boolean =>
+  row.applyStatus === 2 && ((row.rejectReason || '').includes('物品丢失') || row.itemLostRecoveredAt != null && row.itemStatus === 8)
 
 const warrantyDeadline = (row: ClaimApply): string => {
   const t = (row as any).pickupTime || (row as any).updatedAt || row.createdAt
@@ -528,6 +560,16 @@ onMounted(fetchMyClaims)
   color: #606266;
 }
 
+.item-hint { font-size: 12px; color: #c46a2a; margin-top: 2px; }
+.item-hint.ok { color: #2e7d63; }
+
+.locker-box { margin: 8px 0 4px; padding: 8px 10px; background: #f4f9f6; border: 1px solid #cfe5da; }
+.locker-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.locker-label { color: #7d8a83; font-size: 12px; }
+.locker-no { color: #26332f; font-size: 15px; }
+.locker-code { color: #1f7a52; font-size: 20px; letter-spacing: 3px; font-variant-numeric: tabular-nums; }
+.locker-tip { margin-top: 4px; color: #7d8a83; font-size: 12px; line-height: 1.6; }
+.proxy-hint { margin: 4px 0 2px; color: #8a6d3b; font-size: 12px; }
 .answer-review { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .answer-review > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .answer-review small { color: #909399; font-size: 11px; }

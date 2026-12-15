@@ -21,6 +21,11 @@ public class LostNoticeVO {
     private Long publisherId;
     private String publisherName;
     private LocalDateTime createdAt;
+    private Long matchedItemId;
+    private String takedownReason;
+    private LocalDateTime takedownAt;
+    private Integer appealStatus;
+    private String appealReason;
 
     public static LostNoticeVO fromEntity(LostNotice notice, String publisherName) {
         LostNoticeVO vo = new LostNoticeVO();

@@ -23,7 +23,7 @@
                 <p class="stats-title">获得方式统计</p>
                 <p class="stats-line">
                   <span v-for="(count, type) in cert.statsByType" :key="type" class="stats-item">
-                    {{ type }}：{{ count }} 次
+                    {{ statsLabel(type) }}：{{ count }} 次
                   </span>
                 </p>
               </div>
@@ -86,6 +86,27 @@ const myRank = ref<number | null>(null)
 const cert = ref<CertificateVO | null>(null)
 
 const formatTime = (t?: string) => (t ? new Date(t).toLocaleString('zh-CN') : '')
+
+const CREDIT_TYPE_LABELS: Record<string, string> = {
+  CHECK_ISSUE: '站点核对',
+  PICKUP_ISSUE: '领取奖励',
+  FORWARD_REWARD: '转发推荐',
+  LOST_VISIT: '跑空补偿',
+  MISCLAIM_COUNT: '误领计次',
+  ROLLBACK: '纠纷回滚',
+  ADMIN_ADJUST: '管理员调整',
+  PENALTY: '违规扣分',
+}
+
+/** 把后端枚举码翻成中文，并标出加分/扣分 */
+const statsLabel = (raw: string) => {
+  const code = raw.replace(/[+-]$/, '')
+  const name = CREDIT_TYPE_LABELS[code] || code
+  // 误领计次只是 0 分留痕，不带加/扣
+  if (code === 'MISCLAIM_COUNT') return name
+  const sign = raw.endsWith('+') ? '加' : raw.endsWith('-') ? '扣' : ''
+  return sign ? `${name}（${sign}分）` : name
+}
 
 const rankedBoard = computed(() =>
   leaderboard.value.map((e, idx) => ({ ...e, rank: idx + 1 }))

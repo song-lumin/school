@@ -132,6 +132,43 @@ export const dropPointApi = {
   /** 误领/冒领物品归还入库：待归还(7) → 公开待认领(1)；已定责为损坏的返回 VOIDED 并作废 */
   returnItemIn(id: number | string, itemId: number | string) {
     return request.put<any, ApiResponse<string>>(`/drop-points/${id}/items/${itemId}/return-in`)
+  },
+
+  /** 丢失待查(8) → 已找回：重新公开待认领，计时复位 */
+  lostRecovered(id: number | string, itemId: number | string) {
+    return request.put<any, ApiResponse<string>>(`/drop-points/${id}/items/${itemId}/lost-recovered`)
+  },
+
+  /** 丢失待查(8) → 确认丢失：归档结束 */
+  lostConfirmed(id: number | string, itemId: number | string) {
+    return request.put<any, ApiResponse<string>>(`/drop-points/${id}/items/${itemId}/lost-confirm`)
+  },
+
+  /** 失主已取走：找回之后的最后一步，奖励按件只结算一次，满 7 天自动归档 */
+  lostTaken(itemId: number | string) {
+    return request.put<any, ApiResponse<string>>(`/drop-points/lost/${itemId}/taken`)
+  },
+
+  /** 丢失管理清单：all / pending(未找回) / recovered(已找回) / closed(已确认丢失) */
+  lostItems(state: 'all' | 'pending' | 'recovered' | 'closed' = 'all') {
+    return request.get<any, ApiResponse<any[]>>('/drop-points/lost/list', { params: { state } })
+  },
+
+  /** 丢失件认定「站点保管不当」：生成线下赔偿/督办记录，不进学生诚信分 */
+  flagSiteCustody(itemId: number | string, description?: string) {
+    return request.post<any, ApiResponse<any>>(`/drop-points/lost/${itemId}/liability`, { description })
+  },
+
+  /** 站点保管督办清单：不传 status 取全部 */
+  siteLiabilities(status?: 0 | 1) {
+    return request.get<any, ApiResponse<any[]>>('/drop-points/site-liabilities', {
+      params: status === undefined ? {} : { status }
+    })
+  },
+
+  /** 督办处置完成（站点已说明保管经过、完成赔偿或整改） */
+  resolveSiteLiability(id: number | string, description?: string) {
+    return request.put<any, ApiResponse<void>>(`/drop-points/site-liabilities/${id}/resolve`, { description })
   }
 }
 
@@ -210,6 +247,11 @@ export const lostNoticeApi = {
 
   getById(id: number | string) {
     return request.get<any, ApiResponse<LostNotice>>(`/lost-notices/${id}`)
+  },
+
+  /** 修改启事；若原为已下架，提交即重新公开 */
+  updateNotice(id: number | string, data: LostNoticeRequest) {
+    return request.put<any, ApiResponse<LostNotice>>(`/lost-notices/${id}`, data)
   },
 
   searchByImage(file: File, category?: string) {
@@ -350,6 +392,21 @@ export const adminApi = {
 
   userCreditLogs(userId: number | string) {
     return request.get<any, ApiResponse<any>>(`/admin/users/${userId}/credit-logs`)
+  },
+
+  /** type=CLAIM 提醒物品发布人审认领；type=DISPUTE 提醒点位负责人处理工单 */
+  remindPending(type: 'CLAIM' | 'DISPUTE') {
+    return request.post<any, ApiResponse<number>>('/admin/remind-pending', null, { params: { type } })
+  },
+
+  /** 物品详情的管理员视图：只催办这一件的发布人 */
+  remindItemClaims(itemId: number | string) {
+    return request.post<any, ApiResponse<number>>(`/admin/items/${itemId}/remind-claims`)
+  },
+
+  /** 手动跑一次丢失件巡检：3 天催办 / 30 天归档 / 取走后 7 天归档（演示与补跑用） */
+  lostSweep() {
+    return request.post<any, ApiResponse<any>>('/admin/lost/sweep')
   },
 
   getExpireWarnings() {

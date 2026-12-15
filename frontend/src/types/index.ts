@@ -61,6 +61,10 @@ export interface FoundItem {
   images: string[] | null
   claimQuestion?: string
   perishable: number
+  /** 1 = 贵重物品，实物在站点储物柜保管 */
+  isValuable?: number
+  /** 储物柜编号，未通过认领时不下发 */
+  lockerNo?: string | null
   itemStatus: number
   founderId: number
   founderName?: string
@@ -68,12 +72,24 @@ export interface FoundItem {
   dropPointName?: string
   dropPointAdminName?: string
   dropPointAdminPhone?: string
+  /** true = 未认领通过，后端不下发具体投放点 */
+  pointLocked?: boolean
   publishedAt: string
   claimedAt: string | null
   newUser?: boolean
   forwardedNoticeId?: number | null
   takedownReason?: string | null
   appealStatus?: number | null
+  /** 判为丢失的时间 */
+  lostAt?: string | null
+  /** 已找回时间 */
+  lostRecoveredAt?: string | null
+  /** 失主已取走时间 */
+  takenAt?: string | null
+  /** 3 天催办时间 */
+  lostRemindAt?: string | null
+  /** 系统自动归档时间 */
+  autoArchivedAt?: string | null
 }
 
 export interface FoundItemRequest {
@@ -91,6 +107,10 @@ export interface FoundItemRequest {
   claimQuestion: string
   referenceAnswer?: string
   perishable?: number
+  /** 1 = 贵重物品（进储物柜） */
+  isValuable?: number
+  /** 储物柜编号（贵重物品填） */
+  lockerNo?: string
   actualFounderId?: number
 }
 
@@ -127,6 +147,12 @@ export interface ClaimApply {
   dropPointName?: string
   dropPointLocation?: string
   dropPointAdminName?: string
+  /** 贵重物品取件码，仅审核通过后可见 */
+  pickupCode?: string | null
+  lockerNo?: string | null
+  isValuable?: number | null
+  /** 1 = 管理员代审（审核人不是发布人） */
+  reviewedByAdmin?: number | null
   dropPointAdminPhone?: string
   claimerId: number
   claimerName?: string
@@ -137,6 +163,10 @@ export interface ClaimApply {
   confidenceScore?: number
   lowConfidence?: number
   confidenceReason?: string
+  /** 物品自身状态（8=丢失；找回后带 itemLostRecoveredAt） */
+  itemStatus?: number
+  itemLostAt?: string
+  itemLostRecoveredAt?: string
   pickupTime?: string | null
   pickupPhoto?: string | null
   pickupSignature?: string | null
@@ -310,6 +340,8 @@ export interface DashboardVO {
   totalUsers: number
   totalClaims: number
   successClaims: number
+  pendingClaims?: number
+  pendingDisputes?: number
   itemsByCategory: Record<string, number>
   claimsByDay: Record<string, number>
 }
@@ -459,8 +491,7 @@ export const HAND_IN_STATUS_MAP: Record<number, { text: string; type: 'info' | '
 
 export const NOTICE_STATUS_MAP: Record<number, { text: string; type: 'info' | 'success' | 'warning' | 'danger' | 'primary' }> = {
   0: { text: '进行中', type: 'success' },
-  1: { text: '已找到', type: 'primary' },
-  2: { text: '已关闭', type: 'info' }
+  3: { text: '已下架', type: 'danger' }
 }
 
 export const ITEM_CATEGORIES = ['电子产品', '证件卡类', '钥匙', '书籍资料', '衣物', '饰品', '生活用品', '其他']

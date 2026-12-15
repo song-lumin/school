@@ -1,0 +1,10 @@
+SELECT '=== TABLES ===' AS x;
+SELECT table_name, table_rows FROM information_schema.tables WHERE table_schema='school_lost_found' ORDER BY table_name;
+SELECT '=== dispute COLUMNS ===' AS x;
+SELECT column_name, column_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema='school_lost_found' AND table_name='dispute' ORDER BY ordinal_position;
+SELECT '=== claim_apply COLUMNS ===' AS x;
+SELECT column_name, column_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema='school_lost_found' AND table_name='claim_apply' ORDER BY ordinal_position;
+SELECT '=== found_item COLUMNS ===' AS x;
+SELECT column_name, column_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema='school_lost_found' AND table_name='found_item' ORDER BY ordinal_position;
+SELECT '=== credit_log COLUMNS ===' AS x;
+SELECT column_name, column_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema='school_lost_found' AND table_name='credit_log' ORDER BY ordinal_position;

@@ -12,7 +12,11 @@ public class MybatisPlusConfig {
     @Bean
     public MybatisPlusInterceptor mybatisPlusInterceptor() {
         MybatisPlusInterceptor interceptor = new MybatisPlusInterceptor();
-        interceptor.addInnerInterceptor(new PaginationInnerInterceptor(DbType.MYSQL));
+        PaginationInnerInterceptor pagination = new PaginationInnerInterceptor(DbType.MYSQL);
+        // 单页封顶 100 条：前端传 size=100000 也不会把整库拉走
+        pagination.setMaxLimit(100L);
+        pagination.setOverflow(false);
+        interceptor.addInnerInterceptor(pagination);
         return interceptor;
     }
 }

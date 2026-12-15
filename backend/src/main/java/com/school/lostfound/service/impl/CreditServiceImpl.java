@@ -56,6 +56,25 @@ public class CreditServiceImpl implements CreditService {
         long rolled = creditLogMapper.selectCount(rolledWrapper);
         return issued - rolled > 0;
     }
+    @Override
+    public boolean hasCredit(Long userId, Long itemId, String operationType) {
+        if (userId == null || itemId == null || operationType == null) {
+            return false;
+        }
+        Long issued = creditLogMapper.selectCount(new LambdaQueryWrapper<CreditLog>()
+                .eq(CreditLog::getUserId, userId)
+                .eq(CreditLog::getOperationType, operationType)
+                .eq(CreditLog::getRelatedItemId, itemId));
+        if (issued == null || issued == 0) {
+            return false;
+        }
+        Long rolled = creditLogMapper.selectCount(new LambdaQueryWrapper<CreditLog>()
+                .eq(CreditLog::getUserId, userId)
+                .eq(CreditLog::getOperationType, "ROLLBACK")
+                .eq(CreditLog::getRelatedItemId, itemId));
+        return issued - (rolled == null ? 0 : rolled) > 0;
+    }
+
     private final MessageService messageService;
 
     @Override

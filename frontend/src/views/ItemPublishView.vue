@@ -88,7 +88,7 @@
               :value="dp.id"
             />
           </el-select>
-          <div class="field-tip standalone">发布后招领立即公开，请尽快将物品送到该投放点，失主到站点认领。</div>
+          <div class="field-tip standalone">发布后先进入「待投放」，物品送达该投放点、站点核对在架后招领才公开，失主到站点认领。</div>
         </el-form-item>
         <el-form-item label="物品图片" prop="images">
           <div class="upload-area">
@@ -110,6 +110,14 @@
         <el-form-item label="易腐品">
           <el-switch v-model="form.perishable" :active-value="1" :inactive-value="0" />
           <span class="field-tip">易腐品会提示尽快投放</span>
+        </el-form-item>
+        <el-form-item label="贵重物品">
+          <el-switch v-model="form.isValuable" :active-value="1" :inactive-value="0" />
+          <span class="field-tip">手机、证件、钱包等：实物放进站点储物柜，认领通过后只把取件码发给本人</span>
+          <div v-if="form.isValuable === 1" class="locker-row">
+            <el-input v-model="form.lockerNo" placeholder="储物柜编号，如 A-03" maxlength="20" style="width: 220px" />
+            <span class="field-tip">站点现场柜号，填错失主开不了柜；不确定可留空，到站由负责人开柜</span>
+          </div>
         </el-form-item>
       </section>
 
@@ -152,7 +160,7 @@
         <div class="submit-bar">
           <el-button type="primary" size="large" :loading="submitting" @click="handleSubmit">发布招领</el-button>
           <el-button size="large" @click="$router.back()">取消</el-button>
-          <p class="submit-note">发布成功后，招领立即公开，请尽快将物品送到所选投放点。</p>
+          <p class="submit-note">发布成功后先进入「待投放」，站点核对在架后才公开，请尽快把物品送到所选投放点。</p>
         </div>
       </section>
     </el-form>
@@ -196,6 +204,8 @@ const form = reactive({
   foundTimeText: '',
   images: [] as UploadUserFile[],
   perishable: 0,
+  isValuable: 0,
+  lockerNo: '',
   claimQuestion: '',
   referenceAnswer: '',
   actualFounderId: undefined as number | undefined
@@ -306,6 +316,8 @@ const handleSubmit = async () => {
       claimQuestion: form.claimQuestion,
       referenceAnswer: form.referenceAnswer || undefined,
       perishable: form.perishable,
+      isValuable: form.isValuable,
+      lockerNo: form.isValuable === 1 ? form.lockerNo || undefined : undefined,
       actualFounderId: isProxy.value ? form.actualFounderId : undefined
     })
     ElMessage.success('发布成功，招领已公开，请尽快将物品送到投放点')
@@ -343,6 +355,7 @@ const handleSubmit = async () => {
 
 .field-tip { color: #909399; font-size: 12px; margin-left: 10px; }
 .field-tip.standalone { display: block; margin: 4px 0 0; }
+.locker-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
 
 .submit-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-top: 4px; }
 .submit-note { flex-basis: 100%; margin: 0; color: #8a968f; font-size: 12px; }

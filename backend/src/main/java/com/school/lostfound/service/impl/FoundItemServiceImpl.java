@@ -9,10 +9,13 @@ import com.school.lostfound.entity.DropPoint;
 import com.school.lostfound.entity.FoundItem;
 import com.school.lostfound.entity.HandInLog;
 import com.school.lostfound.entity.ReportLog;
+import com.school.lostfound.entity.ClaimApply;
 import com.school.lostfound.entity.Dispute;
 import com.school.lostfound.entity.User;
+import com.school.lostfound.enums.ClaimStatus;
 import com.school.lostfound.enums.ItemStatus;
 import com.school.lostfound.exception.BusinessException;
+import com.school.lostfound.mapper.ClaimApplyMapper;
 import com.school.lostfound.mapper.DropPointMapper;
 import com.school.lostfound.mapper.FoundItemMapper;
 import com.school.lostfound.mapper.HandInLogMapper;
@@ -25,6 +28,8 @@ import com.school.lostfound.service.ImageFingerprintService;
 import com.school.lostfound.service.RiskControlService;
 import com.school.lostfound.vo.FoundItemVO;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -54,6 +59,7 @@ public class FoundItemServiceImpl implements FoundItemService {
     private final DisputeMapper disputeMapper;
     private final ReportLogMapper reportLogMapper;
     private final LostNoticeMapper lostNoticeMapper;
+    private final ClaimApplyMapper claimApplyMapper;
 
     @Override
     @Transactional
@@ -99,6 +105,11 @@ public class FoundItemServiceImpl implements FoundItemService {
         item.setClaimQuestion(request.getClaimQuestion());
         item.setReferenceAnswer(request.getReferenceAnswer());
         item.setPerishable(request.getPerishable() != null ? request.getPerishable() : 0);
+        // 贵重物品：实物放站点储物柜，审核通过后给认领人发取件码开柜
+        boolean valuable = request.getIsValuable() != null && request.getIsValuable() == 1;
+        item.setIsValuable(valuable ? 1 : 0);
+        String lockerNo = request.getLockerNo() == null ? null : request.getLockerNo().trim();
+        item.setLockerNo(valuable && lockerNo != null && !lockerNo.isEmpty() ? lockerNo : null);
         // 发布后先为"已发布待投放"(6)，不对外公开；发布人线下把实物放入投放点后点"已投放"才变公开(1)
         item.setItemStatus(ItemStatus.PENDING_PLACEMENT.getCode());
         item.setFounderId(currentUserId);
@@ -393,6 +404,30 @@ public class FoundItemServiceImpl implements FoundItemService {
                 .filter(dp -> dp.getAdminId() != null)
                 .collect(Collectors.toMap(DropPoint::getId, DropPoint::getAdminId, (a, b) -> a));
 
+        // 投放点只向「物品发布人 / 管辖该点位的站点负责人 / 系统管理员 / 认领已通过的本人物主」展示，
+        // 其余用户（含未登录、认领待审核、已被拒）一律拿不到点位名与负责人电话
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        final Long currentUserId = (auth != null && auth.getPrincipal() instanceof Long uid) ? uid : null;
+        final boolean isSystemAdmin = auth != null && auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_SYS_ADMIN".equals(a.getAuthority()));
+
+        java.util.Set<Long> approvedItemIds = new java.util.HashSet<>();
+        if (currentUserId != null) {
+            List<Long> itemIds = items.stream().map(FoundItem::getId).filter(Objects::nonNull).toList();
+            if (!itemIds.isEmpty()) {
+                List<ClaimApply> mine = claimApplyMapper.selectList(new LambdaQueryWrapper<ClaimApply>()
+                        .eq(ClaimApply::getClaimerId, currentUserId)
+                        .in(ClaimApply::getItemId, itemIds)
+                        .in(ClaimApply::getApplyStatus,
+                                ClaimStatus.APPROVED_WAITING_PICKUP.getCode(),
+                                ClaimStatus.LOCKED.getCode(),
+                                ClaimStatus.COMPLETED.getCode()));
+                for (ClaimApply apply : mine) {
+                    approvedItemIds.add(apply.getItemId());
+                }
+            }
+        }
+
         return items.stream()
                 .map(item -> {
                     FoundItemVO vo = FoundItemVO.fromEntity(
@@ -400,6 +435,19 @@ public class FoundItemServiceImpl implements FoundItemService {
                             founderNames.get(item.getFounderId()),
                             dropPointNames.get(item.getDropPointId()),
                             isNewUser(foundersById.get(item.getFounderId()), item));
+                    boolean canSeePoint = isSystemAdmin
+                            || (currentUserId != null && Objects.equals(item.getFounderId(), currentUserId))
+                            || (currentUserId != null && item.getDropPointId() != null
+                                    && Objects.equals(pointAdminIdByPoint.get(item.getDropPointId()), currentUserId))
+                            || approvedItemIds.contains(item.getId());
+                    if (!canSeePoint) {
+                        vo.setDropPointName(null);
+                        vo.setDropPointId(null);
+                        // 柜号跟点位同级：知道柜号等于知道去哪找，一并藏起来
+                        vo.setLockerNo(null);
+                        vo.setPointLocked(true);
+                        return vo;
+                    }
                     Long adminId = pointAdminIdByPoint.get(item.getDropPointId());
                     User admin = adminId == null ? null : pointAdmins.get(adminId);
                     if (admin != null) {

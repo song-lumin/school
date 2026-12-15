@@ -21,6 +21,10 @@ public class FoundItemVO {
     private String claimQuestion;
     private java.util.List<String> images;
     private Integer perishable;
+    /** 1=贵重物品（储物柜保管） */
+    private Integer isValuable;
+    /** 储物柜编号：仅能看见点位的人可见 */
+    private String lockerNo;
     private Integer itemStatus;
     private Long founderId;
     private String founderName;
@@ -29,6 +33,8 @@ public class FoundItemVO {
     /** 投放点负责人及其联系电话，供失主到站前询问 */
     private String dropPointAdminName;
     private String dropPointAdminPhone;
+    /** true = 当前用户看不到具体投放点（未认领通过），前端提示「认领通过后显示」 */
+    private Boolean pointLocked;
     private LocalDateTime publishedAt;
     private LocalDateTime claimedAt;
     /** 发布者注册未满7天（新账号冷却，需重点核对） */

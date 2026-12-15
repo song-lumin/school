@@ -23,6 +23,18 @@ public interface ClaimService {
 
     void cancelPickup(Long id, Long currentUserId);
 
+    /**
+     * 释放超期未取件：通过后 days 天没人到站，申请作废、物品重新公开，不扣分。
+     * 否则一件物品会被一条待取件申请永久占住，别人再也认领不了。
+     */
+    int releaseStalePickups(int days);
+
+    /**
+     * 兜底对账：物品已经作废/归档/超期，或者待取件的物品已经转给别人，
+     * 这些认领单永远不会再有结果 —— 统一置为已拒绝并通知本人（不扣分）。
+     */
+    int reconcileClosedItemApplies();
+
     IPage<ClaimApplyVO> listMy(Long currentUserId, int page, int size);
 
     IPage<ClaimApplyVO> listForReview(Long currentUserId, Integer status, int page, int size);

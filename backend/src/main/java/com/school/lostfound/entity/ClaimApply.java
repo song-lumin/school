@@ -21,6 +21,12 @@ public class ClaimApply {
 
     private Integer applyStatus;
 
+    /** 贵重物品取件码：审核通过时生成，仅认领人可见；取件后失效 */
+    private String pickupCode;
+
+    /** 1=由管理员代审（审核人不是发布人）：先提醒发布人，本单不发认领积分 */
+    private Integer reviewedByAdmin;
+
     private String rejectReason;
 
     private Integer rejectCount;

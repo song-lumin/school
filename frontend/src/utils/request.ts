@@ -8,6 +8,18 @@ const request = axios.create({
   timeout: 10000
 })
 
+// 错误提示：短时间内相同内容合并成一条，2 秒自动消失，不叠一屏
+let authToastAt = 0
+const toast = (message: string) => {
+  ElMessage({ message, type: 'error', duration: 2000, grouping: true, showClose: true })
+}
+const toastAuth = () => {
+  const now = Date.now()
+  if (now - authToastAt < 3000) return
+  authToastAt = now
+  ElMessage({ message: '未登录或登录已过期', type: 'error', duration: 2000, grouping: true, showClose: true })
+}
+
 request.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('token')
@@ -27,7 +39,7 @@ request.interceptors.response.use(
     if (res.code === 200) {
       return res
     } else {
-      ElMessage.error(res.message || '请求失败')
+      toast(res.message || '请求失败')
       return Promise.reject(new Error(res.message || '请求失败'))
     }
   },
@@ -37,19 +49,21 @@ request.interceptors.response.use(
       const data = error.response.data
 
       if (status === 401) {
-        ElMessage.error('未登录或登录已过期')
+        toastAuth()
         localStorage.removeItem('token')
         localStorage.removeItem('user')
         router.push('/login')
       } else if (status === 403) {
-        ElMessage.error('权限不足')
+        toast('权限不足')
       } else if (status === 404) {
-        ElMessage.error('请求的资源不存在')
+        toast('请求的资源不存在')
       } else {
-        ElMessage.error(data?.message || '请求失败')
+        toast(data?.message || '请求失败')
       }
+    } else if (error.code === 'ECONNABORTED') {
+      toast('响应超时，请稍后再试')
     } else {
-      ElMessage.error('网络错误，请检查网络连接')
+      toast('网络错误，请检查网络连接')
     }
     return Promise.reject(error)
   }

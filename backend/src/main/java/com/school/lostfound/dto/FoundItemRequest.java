@@ -11,14 +11,18 @@ import java.util.List;
 @Data
 public class FoundItemRequest {
     @NotBlank(message = "物品标题不能为空")
+    @Size(max = 200, message = "物品标题最多 200 字")
     private String title;
 
     @NotBlank(message = "物品类别不能为空")
+    @Size(max = 50, message = "物品类别最多 50 字")
     private String category;
 
+    @Size(max = 20000, message = "物品描述最多 20000 字")
     private String description;
 
     @NotBlank(message = "拾取地点不能为空")
+    @Size(max = 255, message = "拾取地点最多 255 字")
     private String foundLocation;
 
     @NotNull(message = "投放点不能为空")
@@ -37,11 +41,20 @@ public class FoundItemRequest {
     private List<String> images;
 
     @NotBlank(message = "防伪问题不能为空")
+    @Size(max = 500, message = "防伪问题最多 500 字")
     private String claimQuestion;
 
+    @Size(max = 5000, message = "参考答案最多 5000 字")
     private String referenceAnswer;
 
     private Integer perishable;
+
+    /** 1=贵重物品（进储物柜保管） */
+    private Integer isValuable;
+
+    /** 储物柜编号（贵重物品填写，≤20 字） */
+    @Size(max = 20, message = "储物柜编号最多 20 字")
+    private String lockerNo;
 
     private Long actualFounderId;
 }

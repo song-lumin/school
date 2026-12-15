@@ -31,7 +31,8 @@ spring:
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    # 生产不开 SQL 打印：每条 SQL 同步写 stdout 会拖慢请求，也让日志刷屏
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
   global-config:
     db-config:
       id-type: auto
@@ -53,9 +54,11 @@ file:
 server:
   port: 8080
 
-debug: true
+debug: false
 
 logging:
   level:
-    com.school.lostfound: debug
-    org.springframework.security: debug
+    root: warn
+    com.school.lostfound: info
+    org.springframework.security: warn
+    org.apache.ibatis: warn

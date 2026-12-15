@@ -37,6 +37,7 @@
           <div class="detail-status-row">
             <span class="status-chip" :data-status="item.itemStatus">{{ ITEM_STATUS_MAP[item.itemStatus]?.text || '未知' }}</span>
             <span v-if="item.perishable === 1" class="perish-chip">易腐品</span>
+            <span v-if="item.isValuable === 1" class="valuable-chip">贵重物品 · 储物柜保管</span>
             <span class="post-code-chip">招领编号 #{{ item.id }}</span>
             <span v-if="item.newUser" class="newbie-chip">新手发布</span>
           </div>
@@ -51,7 +52,7 @@
             <div class="fact fact-wide">
               <dt>存放投放点</dt>
               <dd>
-                {{ item.dropPointName || '未指定' }}
+                {{ item.dropPointName || (item.pointLocked ? '认领审核通过后显示' : '未指定') }}
                 <span v-if="item.dropPointAdminPhone" class="point-contact">
                   · {{ item.dropPointAdminName || '负责人' }} {{ item.dropPointAdminPhone }}
                 </span>
@@ -130,9 +131,24 @@
       <div v-if="canSeeClaims" class="claims-panel">
         <div class="claims-heading">
           <h2>{{ isMyItem ? '收到的认领申请' : '该物品的认领申请（管理员视图）' }}</h2>
-          <el-button link type="primary" @click="$router.push('/claims')">全部管理 <el-icon><ArrowRight /></el-icon></el-button>
+          <div v-if="!isMyItem" class="proxy-note">
+            管理员代审：点「代为同意」会先给发布人和站点各发一条提醒；代审单取件后不发认领积分（拾获 +3 照发）。催不动就先点「提醒发布人审核」。
+          </div>
+          <div
+            v-if="!isMyItem && pendingClaimCount > 0"
+            style="display: flex; align-items: center; gap: 10px;"
+          >
+            <span style="font-size: 13px; color: #b06a1f;">待审核 {{ pendingClaimCount }} 条</span>
+            <el-button size="small" type="warning" plain :loading="reminding" @click="remindFounder">
+              提醒发布人审核
+            </el-button>
+          </div>
         </div>
-        <el-empty description="暂无申请" v-if="claims.length === 0" :image-size="60" />
+        <el-empty
+          :description="isMyItem ? '暂无申请' : '暂无申请：有人申请后可在这里提醒发布人，或直接代审'"
+          v-if="claims.length === 0"
+          :image-size="60"
+        />
         <el-table v-else :data="claims" size="small">
           <el-table-column prop="claimerName" label="申请人" width="110" />
           <el-table-column label="答案与审核提示" min-width="220">
@@ -154,13 +170,18 @@
               <el-tag size="small" :type="CLAIM_STATUS_MAP[row.applyStatus]?.type || 'info'">
                 {{ CLAIM_STATUS_MAP[row.applyStatus]?.text || '未知' }}
               </el-tag>
+              <el-tag v-if="row.reviewedByAdmin === 1" size="small" type="warning" style="margin-left: 4px">代审</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="150">
+          <el-table-column label="操作" width="172">
             <template #default="{ row }">
               <template v-if="row.applyStatus === 0">
-                <el-button link type="success" @click="handleApprove(row)">同意</el-button>
-                <el-button link type="danger" @click="openRejectDialog(row)">驳回</el-button>
+                <el-button link type="success" @click="handleApprove(row)">
+                  {{ isMyItem ? '同意' : '代为同意' }}
+                </el-button>
+                <el-button link type="danger" @click="openRejectDialog(row)">
+                  {{ isMyItem ? '驳回' : '代为驳回' }}
+                </el-button>
               </template>
             </template>
           </el-table-column>
@@ -261,7 +282,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { foundItemApi, claimApi, lostNoticeApi, reportApi, moderationApi } from '@/api'
+import { foundItemApi, claimApi, lostNoticeApi, reportApi, moderationApi, adminApi } from '@/api'
 import EvidenceUpload from '@/components/EvidenceUpload.vue'
 import { useUserStore } from '@/stores/user'
 import { ITEM_STATUS_MAP, CLAIM_STATUS_MAP } from '@/types'
@@ -277,6 +298,20 @@ const acting = ref(false)
 const item = ref<FoundItem | null>(null)
 const claims = ref<ClaimApply[]>([])
 const claimsForbidden = ref(false)
+const reminding = ref(false)
+const pendingClaimCount = computed(() => claims.value.filter(c => c.applyStatus === 0).length)
+const remindFounder = async () => {
+  if (reminding.value) return
+  reminding.value = true
+  try {
+    const res = await adminApi.remindItemClaims(itemId.value)
+    ElMessage.success(res.data ? '已提醒发布人审核' : '该物品没有待审核的申请')
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '提醒失败')
+  } finally {
+    reminding.value = false
+  }
+}
 
 const claimDialogVisible = ref(false)
 const claimAnswer = ref('')
@@ -570,6 +605,7 @@ onMounted(() => {
 .status-chip[data-status='3'] { background: #5a738a; }
 .status-chip[data-status='0'], .status-chip[data-status='4'], .status-chip[data-status='5'] { background: #78847c; }
 .perish-chip { padding: 5px 11px; background: #f6e3d8; color: #a04b32; font-size: 12px; font-weight: 550; }
+.valuable-chip { padding: 5px 11px; background: #e7eefb; color: #2f5b96; font-size: 12px; font-weight: 550; }
 .post-code-chip { display:inline-block; padding:2px 8px; background:#eef4ff0; color:#26745c; border:1px solid #cfe3d8; border-radius:4px; font-size:12px; font-weight:600; }
 .newbie-chip { padding: 5px 11px; background: #f3e9cf; color: #8d6d1f; font-size: 12px; font-weight: 550; }
 
@@ -588,7 +624,8 @@ onMounted(() => {
 .action-bar { display: flex; flex-wrap: wrap; gap: 12px; margin-top: auto; padding-top: 26px; }
 
 .claims-panel { margin-top: 22px; padding: 22px 24px; background: #fff; border: 1px solid #e2e9e4; }
-.claims-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.claims-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 10px; }
+.proxy-note { flex-basis: 100%; color: #8a6d3b; background: #fdf6e8; border: 1px solid #f2e0bd; padding: 6px 10px; font-size: 12px; line-height: 1.6; }
 .claims-heading h2 { margin: 0; color: #26332f; font-size: 18px; font-weight: 650; }
 
 .answer-review { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }

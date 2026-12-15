@@ -52,7 +52,7 @@
           />
           <div class="action-bar">
             <el-button type="primary" plain @click="$router.push('/items')">去失物招领看看</el-button>
-            <el-button v-if="isMyNotice && notice.status === 0" type="warning" :loading="acting" @click="handleClose">关闭启事</el-button>
+            <el-button v-if="isMyNotice && notice.status === 0" type="warning" :loading="acting" @click="handleClose">已找到 · 删除启事</el-button>
             <el-button v-if="!isMyNotice && notice.status === 0" size="small" plain @click="reportDialogVisible = true">举报此帖</el-button>
             <el-button v-if="isMyNotice && notice.takedownReason && notice.appealStatus !== 1 && notice.appealStatus !== 2" size="small" type="warning" plain @click="appealDialogVisible = true">申诉恢复</el-button>
             <el-button v-if="userStore.isAdmin && notice.status === 0" size="small" type="danger" plain @click="adminTakedownDialogVisible = true">管理员下架</el-button>
@@ -292,7 +292,7 @@ const submitForward = async () => {
 
 const handleClose = async () => {
   try {
-    await ElMessageBox.confirm('确定关闭这条寻物启事吗？', '提示', {
+    await ElMessageBox.confirm('已经找到了、不再需要寻找？删除后这条会从公开列表里撤下，你仍能在「被下架申诉」里看到并修改重提。', '删除启事', {
       confirmButtonText: '确定',
       cancelButtonText: '取消',
       type: 'warning'
@@ -303,7 +303,7 @@ const handleClose = async () => {
   acting.value = true
   try {
     await lostNoticeApi.close(noticeId.value)
-    ElMessage.success('已关闭')
+    ElMessage.success('已删除，这条从公开列表撤下')
     await fetchDetail()
   } catch (error) {
     console.error('关闭失败:', error)

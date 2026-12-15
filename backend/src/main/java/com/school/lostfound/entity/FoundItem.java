@@ -41,6 +41,12 @@ public class FoundItem {
 
     private Integer perishable;
 
+    /** 1=贵重物品，实物进点位储物柜保管，认领通过后凭取件码开柜 */
+    private Integer isValuable;
+
+    /** 储物柜编号（站点现场柜号，如 A-03）；贵重物品才有 */
+    private String lockerNo;
+
     private Integer itemStatus;
 
     private Long founderId;
@@ -58,6 +64,24 @@ public class FoundItem {
     private LocalDateTime claimedAt;
 
     private Integer expireWarningSent;
+
+    /** 被判为「丢失待查」的时间：进丢失管理的起点 */
+    private LocalDateTime lostAt;
+
+    /** 找回时间：非空即「已找回」，与物品当前状态无关（可能已重新公开或又被领取） */
+    private LocalDateTime lostRecoveredAt;
+
+    /** 失主已取走时间：找回之后的最后一步，线下签字交付才算结束 */
+    private LocalDateTime takenAt;
+
+    /** 取走登记经办人（点位负责人或系统管理员） */
+    private Long takenBy;
+
+    /** 判丢满 3 天催办时间：非空表示已提醒过站点，不重复打扰 */
+    private LocalDateTime lostRemindAt;
+
+    /** 系统自动归档时间（满 30 天 / 取走后 7 天） */
+    private LocalDateTime autoArchivedAt;
 
     private String takedownReason;
 

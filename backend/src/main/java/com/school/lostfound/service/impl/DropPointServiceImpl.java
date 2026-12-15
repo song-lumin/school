@@ -8,6 +8,7 @@ import com.school.lostfound.entity.Dispute;
 import com.school.lostfound.entity.DropPoint;
 import com.school.lostfound.entity.FoundItem;
 import com.school.lostfound.entity.HandInLog;
+import com.school.lostfound.entity.SiteLiability;
 import com.school.lostfound.entity.User;
 import com.school.lostfound.enums.ClaimStatus;
 import com.school.lostfound.enums.ItemStatus;
@@ -17,6 +18,7 @@ import com.school.lostfound.mapper.DisputeMapper;
 import com.school.lostfound.mapper.DropPointMapper;
 import com.school.lostfound.mapper.FoundItemMapper;
 import com.school.lostfound.mapper.HandInLogMapper;
+import com.school.lostfound.mapper.SiteLiabilityMapper;
 import com.school.lostfound.mapper.UserMapper;
 import com.school.lostfound.service.CreditService;
 import com.school.lostfound.service.DropPointService;
@@ -24,6 +26,8 @@ import com.school.lostfound.service.MessageService;
 import com.school.lostfound.vo.ClaimApplyVO;
 import com.school.lostfound.vo.DropPointVO;
 import com.school.lostfound.vo.InventoryItemVO;
+import com.school.lostfound.vo.LostItemVO;
+import com.school.lostfound.vo.SiteLiabilityVO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -52,6 +56,7 @@ public class DropPointServiceImpl implements DropPointService {
     private final HandInLogMapper handInLogMapper;
     private final ClaimApplyMapper claimApplyMapper;
     private final DisputeMapper disputeMapper;
+    private final SiteLiabilityMapper siteLiabilityMapper;
     private final CreditService creditService;
     private final MessageService messageService;
 
@@ -145,8 +150,8 @@ public class DropPointServiceImpl implements DropPointService {
     }
 
     @Override
-    public List<FoundItem> getPendingItems(Long dropPointId) {
-        getDropPointOrThrow(dropPointId);
+    public List<FoundItem> getPendingItems(Long dropPointId, Long operatorId) {
+        assertPointOperator(dropPointId, operatorId);
 
         // 巡检清单包含两类：
         // 1. 公开待认领(1)但hand_in_status≠2：正常待巡检
@@ -164,8 +169,8 @@ public class DropPointServiceImpl implements DropPointService {
     }
 
     @Override
-    public List<ClaimApplyVO> getPendingPickups(Long dropPointId) {
-        getDropPointOrThrow(dropPointId);
+    public List<ClaimApplyVO> getPendingPickups(Long dropPointId, Long operatorId) {
+        assertPointOperator(dropPointId, operatorId);
 
         LambdaQueryWrapper<FoundItem> itemWrapper = new LambdaQueryWrapper<>();
         itemWrapper.eq(FoundItem::getDropPointId, dropPointId)
@@ -207,6 +212,7 @@ public class DropPointServiceImpl implements DropPointService {
     @Transactional
     public void checkItem(Long dropPointId, CheckRequest request, Long operatorId) {
         DropPoint dropPoint = getDropPointOrThrow(dropPointId);
+        assertPointOperator(dropPointId, operatorId);
 
         FoundItem item = foundItemMapper.selectById(request.getItemId());
         if (item == null) {
@@ -240,6 +246,7 @@ public class DropPointServiceImpl implements DropPointService {
     @Transactional
     public String returnIn(Long dropPointId, Long itemId, Long operatorId) {
         DropPoint dropPoint = getDropPointOrThrow(dropPointId);
+        assertPointOperator(dropPointId, operatorId);
 
         FoundItem item = foundItemMapper.selectById(itemId);
         if (item == null) {
@@ -328,8 +335,446 @@ public class DropPointServiceImpl implements DropPointService {
     }
 
     @Override
-    public List<InventoryItemVO> getInventory(Long dropPointId) {
-        getDropPointOrThrow(dropPointId);
+    @Transactional
+    public String lostRecovered(Long dropPointId, Long itemId, Long operatorId) {
+        DropPoint dropPoint = getDropPointOrThrow(dropPointId);
+        assertPointOperator(dropPointId, operatorId);
+        FoundItem item = getLostItemAtPoint(dropPointId, itemId);
+
+        if (item.getLostRecoveredAt() != null) {
+            throw new BusinessException(409, "该物品已经标记过找回，无需重复操作");
+        }
+
+        // 找回只是把丢失管理的状态改成「已找回」：物品不再重新公开、不重开线上认领，
+        // 实物由失主线下联系站点取回（演示口径：找回只需改状态，不产生新的认领流程）
+        foundItemMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<FoundItem>()
+                .eq(FoundItem::getId, itemId)
+                .set(FoundItem::getLostRecoveredAt, LocalDateTime.now()));
+
+        Long publisherId = item.getActualFounderId() != null ? item.getActualFounderId() : item.getFounderId();
+        messageService.push(publisherId, "丢失件已找回 · 请线下取回",
+                "此前判为「丢失待查」的物品「" + item.getTitle() + "」已由「" + dropPoint.getName()
+                        + "」找回。物品不再重新公开、也不再走线上认领，请直接联系站点约定时间取回。",
+                "RETURN", item.getId(), null);
+
+        // 因丢失被终止的每一笔申请都要收到结果，不能只通知最近一条
+        notifyLossTerminated(item, "丢失件已找回 · 请线下联系站点",
+                "物品「" + item.getTitle() + "」已由「" + dropPoint.getName()
+                        + "」找回。你不需要在系统里重新申请，直接联系站点约定时间取回即可。");
+        log.info("丢失件标记找回（线下自取）：itemId={}, dropPointId={}, operator={}", itemId, dropPointId, operatorId);
+        return "RECOVERED";
+    }
+
+    @Override
+    @Transactional
+    public String lostConfirmed(Long dropPointId, Long itemId, Long operatorId) {
+        DropPoint dropPoint = getDropPointOrThrow(dropPointId);
+        assertPointOperator(dropPointId, operatorId);
+        FoundItem item = getLostItemAtPoint(dropPointId, itemId);
+
+        com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<FoundItem> updateWrapper =
+                new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<>();
+        updateWrapper.eq(FoundItem::getId, itemId)
+                .set(FoundItem::getItemStatus, ItemStatus.ARCHIVED.getCode())
+                .set(FoundItem::getTakedownReason, "丢失待查已确认：实物未能找回，归档结束")
+                .set(FoundItem::getTakedownAt, LocalDateTime.now())
+                .set(FoundItem::getTakedownBy, operatorId);
+        foundItemMapper.update(null, updateWrapper);
+
+        Long publisherId = item.getActualFounderId() != null ? item.getActualFounderId() : item.getFounderId();
+        messageService.push(publisherId, "丢失件已确认丢失 · 归档结束",
+                "物品「" + item.getTitle() + "」经「" + dropPoint.getName()
+                        + "」核查确认未能找回，已归档结束，不再公开待认领。该件此前已认定非你责任，诚信分不受影响。",
+                "RETURN", item.getId(), null);
+
+        notifyLossTerminated(item, "丢失件已确认丢失 · 本单结束",
+                "物品「" + item.getTitle() + "」经「" + dropPoint.getName()
+                        + "」核查确认未能找回，已归档结束。你此次认领已终止，不影响你的诚信分；若后续有人送回，站点会另行通知。");
+        log.info("丢失件确认丢失归档：itemId={}, dropPointId={}, operator={}", itemId, dropPointId, operatorId);
+        return "ARCHIVED";
+    }
+
+    @Override
+    @Transactional
+    public String lostTaken(Long itemId, Long operatorId) {
+        FoundItem item = foundItemMapper.selectById(itemId);
+        if (item == null) {
+            throw new BusinessException(404, "物品不存在");
+        }
+        if (item.getItemStatus() == null || item.getItemStatus() != ItemStatus.LOST.getCode()) {
+            throw new BusinessException(409, "只有还挂在丢失清单里的物品才需要做取走登记");
+        }
+        if (item.getLostRecoveredAt() == null) {
+            throw new BusinessException(409, "先点「找回」，再登记失主取走");
+        }
+        if (item.getTakenAt() != null) {
+            throw new BusinessException(409, "这件已经登记过取走，无需重复操作");
+        }
+
+        User operator = userMapper.selectById(operatorId);
+        boolean isSysAdmin = operator != null
+                && operator.getRole() == com.school.lostfound.enums.UserRole.SYS_ADMIN;
+        if (!isSysAdmin) {
+            DropPoint point = item.getDropPointId() == null
+                    ? null : dropPointMapper.selectById(item.getDropPointId());
+            if (point == null || !operatorId.equals(point.getAdminId())) {
+                throw new BusinessException(403, "只能登记本站点物品的取走");
+            }
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        foundItemMapper.update(null,
+                new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<FoundItem>()
+                        .eq(FoundItem::getId, itemId)
+                        .set(FoundItem::getTakenAt, now)
+                        .set(FoundItem::getTakenBy, operatorId));
+
+        Long publisherId = item.getActualFounderId() != null
+                ? item.getActualFounderId() : item.getFounderId();
+        // 拾获 +3 按「成交」口径结算：同一件只发一笔未回滚的 +3
+        if (publisherId != null && !creditService.hasLivePickupReward(publisherId, itemId)) {
+            creditService.issueCreditOnce(publisherId, 3, "PICKUP_ISSUE", itemId, null,
+                    "丢失件找回并交给失主（拾获者）", operatorId);
+        }
+
+        // 认领 +1 只给「没拿过跑空补偿」的那位：一条申请只结算一次，不能既拿补偿又拿成交分
+        // 交付对象只认「因丢失被终止」的那条申请：末尾那条可能只是最近被驳回的路人
+        ClaimApply lastApply = lostTerminatedApplyOfItem(itemId);
+        if (lastApply != null && lastApply.getClaimerId() != null) {
+            boolean compensated = creditService.hasCredit(lastApply.getClaimerId(), itemId, "LOST_VISIT");
+            boolean proxyReviewed = lastApply.getReviewedByAdmin() != null
+                    && lastApply.getReviewedByAdmin() == 1;
+            if (!compensated && !proxyReviewed) {
+                creditService.issueCreditOnce(lastApply.getClaimerId(), 1, "PICKUP_ISSUE",
+                        itemId, lastApply.getId(), "丢失件找回后取回（认领者）", operatorId);
+            }
+            messageService.push(lastApply.getClaimerId(), "物品已取走 · 这一单结束",
+                    "「" + item.getTitle() + "」已由站点确认交付，取走时间与经办人已记账。"
+                            + (compensated
+                            ? "你此前已收到跑空补偿 +1，按「一件只结算一次」不再重复发分。"
+                            : "本次认领 +1 已计入你的诚信分。"),
+                    "RETURN", item.getId(), lastApply.getId());
+        }
+
+        if (publisherId != null && !publisherId.equals(operatorId)) {
+            messageService.push(publisherId, "丢失件已交付失主 · 拾获奖励已结算",
+                    "「" + item.getTitle() + "」已由站点确认交给失主，取走时间与经办人已记账，这一单到此结束。"
+                            + "拾获奖励 +3 按「一件只结算一次」发放，不重复计分。",
+                    "RETURN", item.getId(), null);
+        }
+        log.info("丢失件取走登记：itemId={}, operator={}", itemId, operatorId);
+        return "TAKEN";
+    }
+
+    /** 这件物品上最后一条「因丢失被终止」的申请（交付给谁只认它） */
+    private ClaimApply lostTerminatedApplyOfItem(Long itemId) {
+        return claimApplyMapper.selectOne(new LambdaQueryWrapper<ClaimApply>()
+                .eq(ClaimApply::getItemId, itemId)
+                .eq(ClaimApply::getApplyStatus, ClaimStatus.REJECTED.getCode())
+                .like(ClaimApply::getRejectReason, "物品丢失")
+                .orderByDesc(ClaimApply::getId)
+                .last("LIMIT 1"));
+    }
+
+    /** 因「丢失」被终止的申请（驳回原因里带物品丢失）：结果要通知到每一位申请人 */
+    private void notifyLossTerminated(FoundItem item, String title, String content) {
+        List<ClaimApply> terminated = claimApplyMapper.selectList(new LambdaQueryWrapper<ClaimApply>()
+                .eq(ClaimApply::getItemId, item.getId())
+                .eq(ClaimApply::getApplyStatus, ClaimStatus.REJECTED.getCode())
+                .like(ClaimApply::getRejectReason, "物品丢失"));
+        for (ClaimApply a : terminated) {
+            if (a.getClaimerId() == null) {
+                continue;
+            }
+            messageService.push(a.getClaimerId(), title, content, "RETURN", item.getId(), a.getId());
+        }
+    }
+
+    /** 校验物品属于该站点且当前状态确实是「丢失待查」 */
+    private FoundItem getLostItemAtPoint(Long dropPointId, Long itemId) {
+        FoundItem item = foundItemMapper.selectById(itemId);
+        if (item == null) {
+            throw new BusinessException(404, "物品不存在");
+        }
+        if (!dropPointId.equals(item.getDropPointId())) {
+            throw new BusinessException(400, "物品不属于该站点");
+        }
+        if (!item.getItemStatus().equals(ItemStatus.LOST.getCode())) {
+            throw new BusinessException(409, "只有「丢失待查」的物品需要这样收尾");
+        }
+        return item;
+    }
+
+    /** 该物品最近一条认领申请（把「找到 / 确认丢失」的结果通知到当事人） */
+    private ClaimApply latestApplyOfItem(Long itemId) {
+        return claimApplyMapper.selectOne(new LambdaQueryWrapper<ClaimApply>()
+                .eq(ClaimApply::getItemId, itemId)
+                .orderByDesc(ClaimApply::getId)
+                .last("LIMIT 1"));
+    }
+
+    /**
+     * 认定「站点保管不当」：只生成线下赔偿 / 督办记录并通知站点负责人。
+     * 站点是管理方，不进学生诚信分，所以这里一行 credit 都不发也不扣。
+     */
+    @Override
+    @Transactional
+    public SiteLiabilityVO flagSiteCustody(Long itemId, String description, Long operatorId) {
+        User operator = userMapper.selectById(operatorId);
+        if (operator == null || operator.getRole() != com.school.lostfound.enums.UserRole.SYS_ADMIN) {
+            throw new BusinessException(403, "只有系统管理员可以认定站点保管责任");
+        }
+        FoundItem item = foundItemMapper.selectById(itemId);
+        if (item == null) {
+            throw new BusinessException(404, "物品不存在");
+        }
+        if (item.getLostAt() == null) {
+            throw new BusinessException(409, "只有判为丢失的物品才涉及站点保管责任");
+        }
+        if (siteLiabilityMapper.selectCount(new LambdaQueryWrapper<SiteLiability>()
+                .eq(SiteLiability::getItemId, itemId)
+                .eq(SiteLiability::getStatus, 0)) > 0) {
+            throw new BusinessException(409, "该物品已有督办单在处置中，无需重复认定");
+        }
+
+        DropPoint point = item.getDropPointId() == null ? null : dropPointMapper.selectById(item.getDropPointId());
+        Dispute lastDispute = disputeMapper.selectOne(new LambdaQueryWrapper<Dispute>()
+                .eq(Dispute::getItemId, itemId)
+                .orderByDesc(Dispute::getId)
+                .last("LIMIT 1"));
+
+        SiteLiability record = new SiteLiability();
+        record.setItemId(itemId);
+        record.setDisputeId(lastDispute == null ? null : lastDispute.getId());
+        record.setPointId(item.getDropPointId());
+        record.setPointName(point == null ? null : point.getName());
+        record.setPointAdminId(point == null ? null : point.getAdminId());
+        record.setFaultType("CUSTODY");
+        record.setDescription(description == null || description.isBlank()
+                ? "物品在站保管期间被他人拿走，站点保管措施不到位，记入线下赔偿与督办"
+                : description.trim());
+        record.setStatus(0);
+        record.setCreatedBy(operatorId);
+        siteLiabilityMapper.insert(record);
+
+        if (point != null && point.getAdminId() != null) {
+            messageService.push(point.getAdminId(), "站点保管督办 · 物品丢失",
+                    "物品「" + item.getTitle() + "」在站保管期间被他人拿走，系统已记入站点督办（单号 #" + record.getId()
+                            + "，不计学生诚信分）：请说明保管经过，完成赔偿或整改后，在「丢失管理」里标记已处置。",
+                    "SITE_LIABILITY", itemId, null);
+        }
+        log.info("站点保管督办：itemId={}, pointId={}, recordId={}, operator={}",
+                itemId, record.getPointId(), record.getId(), operatorId);
+        return toLiabilityVO(record, item.getTitle());
+    }
+
+    @Override
+    public List<SiteLiabilityVO> listSiteLiabilities(Integer status, Long operatorId) {
+        User operator = userMapper.selectById(operatorId);
+        boolean isSysAdmin = operator != null
+                && operator.getRole() == com.school.lostfound.enums.UserRole.SYS_ADMIN;
+
+        LambdaQueryWrapper<SiteLiability> wrapper = new LambdaQueryWrapper<>();
+        if (status != null) {
+            wrapper.eq(SiteLiability::getStatus, status);
+        }
+        if (!isSysAdmin) {
+            List<Long> myPointIds = dropPointMapper.selectList(
+                            new LambdaQueryWrapper<DropPoint>().eq(DropPoint::getAdminId, operatorId))
+                    .stream().map(DropPoint::getId).toList();
+            if (myPointIds.isEmpty()) {
+                return List.of();
+            }
+            wrapper.in(SiteLiability::getPointId, myPointIds);
+        }
+        // 待处置的排前面
+        wrapper.orderByAsc(SiteLiability::getStatus).orderByDesc(SiteLiability::getId);
+        List<SiteLiability> rows = siteLiabilityMapper.selectList(wrapper);
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+
+        List<Long> itemIds = rows.stream().map(SiteLiability::getItemId).filter(Objects::nonNull).distinct().toList();
+        Map<Long, String> titles = itemIds.isEmpty() ? Map.of()
+                : foundItemMapper.selectBatchIds(itemIds).stream()
+                        .collect(Collectors.toMap(FoundItem::getId, FoundItem::getTitle, (a, b) -> a));
+        return rows.stream().map(r -> toLiabilityVO(r, titles.get(r.getItemId()))).toList();
+    }
+
+    @Override
+    @Transactional
+    public void resolveSiteLiability(Long id, String note, Long operatorId) {
+        SiteLiability record = siteLiabilityMapper.selectById(id);
+        if (record == null) {
+            throw new BusinessException(404, "督办单不存在");
+        }
+        if (record.getStatus() != null && record.getStatus() == 1) {
+            throw new BusinessException(409, "该督办单已经处置完成");
+        }
+
+        User operator = userMapper.selectById(operatorId);
+        boolean isSysAdmin = operator != null
+                && operator.getRole() == com.school.lostfound.enums.UserRole.SYS_ADMIN;
+        boolean isPointOwner = false;
+        if (record.getPointId() != null) {
+            DropPoint point = dropPointMapper.selectById(record.getPointId());
+            isPointOwner = point != null && point.getAdminId() != null && point.getAdminId().equals(operatorId);
+        }
+        if (!isSysAdmin && !isPointOwner) {
+            throw new BusinessException(403, "只有系统管理员或该站点负责人可以处置督办单");
+        }
+
+        record.setStatus(1);
+        record.setHandleNote(note == null || note.isBlank()
+                ? "站点已说明保管经过并完成赔偿 / 整改"
+                : note.trim());
+        record.setHandledBy(operatorId);
+        record.setHandledAt(LocalDateTime.now());
+        siteLiabilityMapper.updateById(record);
+
+        if (record.getCreatedBy() != null && !record.getCreatedBy().equals(operatorId)) {
+            messageService.push(record.getCreatedBy(), "站点督办已处置",
+                    "站点「" + (record.getPointName() == null ? "" : record.getPointName()) + "」的督办单 #" + id
+                            + " 已标记处置完成：" + record.getHandleNote(),
+                    "SITE_LIABILITY", record.getItemId(), null);
+        }
+        log.info("站点督办处置完成：id={}, operator={}", id, operatorId);
+    }
+
+    private SiteLiabilityVO toLiabilityVO(SiteLiability record, String itemTitle) {
+        SiteLiabilityVO vo = new SiteLiabilityVO();
+        vo.setId(record.getId());
+        vo.setItemId(record.getItemId());
+        vo.setItemTitle(itemTitle);
+        vo.setDisputeId(record.getDisputeId());
+        vo.setPointId(record.getPointId());
+        vo.setPointName(record.getPointName());
+        vo.setFaultType(record.getFaultType());
+        vo.setDescription(record.getDescription());
+        vo.setStatus(record.getStatus());
+        vo.setHandleNote(record.getHandleNote());
+        vo.setHandledAt(record.getHandledAt());
+        vo.setCreatedAt(record.getCreatedAt());
+        return vo;
+    }
+
+    @Override
+    public List<LostItemVO> listLostItems(String state, Long operatorId) {
+        User operator = userMapper.selectById(operatorId);
+        boolean isSysAdmin = operator != null
+                && operator.getRole() == com.school.lostfound.enums.UserRole.SYS_ADMIN;
+
+        LambdaQueryWrapper<FoundItem> wrapper = new LambdaQueryWrapper<>();
+        wrapper.isNotNull(FoundItem::getLostAt).orderByDesc(FoundItem::getLostAt);
+        if (!isSysAdmin) {
+            // 站点管理员只能看自己名下站点的丢失件；系统管理员看全校
+            List<Long> myPointIds = dropPointMapper.selectList(
+                            new LambdaQueryWrapper<DropPoint>().eq(DropPoint::getAdminId, operatorId))
+                    .stream().map(DropPoint::getId).toList();
+            if (myPointIds.isEmpty()) {
+                return List.of();
+            }
+            wrapper.in(FoundItem::getDropPointId, myPointIds);
+        }
+        List<FoundItem> items = foundItemMapper.selectList(wrapper);
+        if (items.isEmpty()) {
+            return List.of();
+        }
+
+        Map<Long, String> pointNames = new java.util.HashMap<>();
+        for (DropPoint p : dropPointMapper.selectList(null)) {
+            pointNames.put(p.getId(), p.getName());
+        }
+        Map<Long, String> userNames = new java.util.HashMap<>();
+        for (User u : userMapper.selectList(null)) {
+            userNames.put(u.getId(), u.getUsername());
+        }
+        // 每件物品最近一条纠纷：丢失管理里可以直接跳回工单
+        Map<Long, Dispute> lastDispute = new java.util.HashMap<>();
+        List<Long> itemIds = items.stream().map(FoundItem::getId).toList();
+        for (Dispute d : disputeMapper.selectList(new LambdaQueryWrapper<Dispute>()
+                .in(Dispute::getItemId, itemIds).orderByAsc(Dispute::getId))) {
+            if (d.getItemId() != null) {
+                lastDispute.put(d.getItemId(), d);
+            }
+        }
+        // 站点保管督办：同一件可能有历史单，优先展示还在处置中的那张
+        Map<Long, SiteLiability> liabilityMap = new java.util.HashMap<>();
+        for (SiteLiability l : siteLiabilityMapper.selectList(new LambdaQueryWrapper<SiteLiability>()
+                .in(SiteLiability::getItemId, itemIds).orderByAsc(SiteLiability::getId))) {
+            SiteLiability prev = liabilityMap.get(l.getItemId());
+            boolean pendingWins = prev != null && prev.getStatus() != null && prev.getStatus() == 1
+                    && l.getStatus() != null && l.getStatus() == 0;
+            if (prev == null || pendingWins) {
+                liabilityMap.put(l.getItemId(), l);
+            }
+        }
+
+        String st = state == null || state.isBlank() ? "all" : state.trim().toLowerCase();
+        List<LostItemVO> out = new java.util.ArrayList<>();
+        for (FoundItem item : items) {
+            boolean recovered = item.getLostRecoveredAt() != null;
+            boolean closed = !recovered && item.getItemStatus() != null
+                    && item.getItemStatus().equals(ItemStatus.ARCHIVED.getCode());
+            if ("pending".equals(st) && (recovered || closed)) {
+                continue;
+            }
+            if ("recovered".equals(st) && !recovered) {
+                continue;
+            }
+            if ("closed".equals(st) && !closed) {
+                continue;
+            }
+
+            LostItemVO vo = new LostItemVO();
+            vo.setId(item.getId());
+            vo.setTitle(item.getTitle());
+            vo.setCategory(item.getCategory());
+            if (item.getImages() != null && !item.getImages().isEmpty()) {
+                vo.setCoverImage(item.getImages().get(0));
+            }
+            vo.setItemStatus(item.getItemStatus());
+            vo.setPointId(item.getDropPointId());
+            vo.setPointName(pointNames.get(item.getDropPointId()));
+            vo.setLostAt(item.getLostAt());
+            vo.setLostRecoveredAt(item.getLostRecoveredAt());
+            vo.setTakedownAt(item.getTakedownAt());
+            vo.setTakedownReason(item.getTakedownReason());
+            vo.setTakenAt(item.getTakenAt());
+            vo.setLostRemindAt(item.getLostRemindAt());
+            vo.setAutoArchivedAt(item.getAutoArchivedAt());
+            Long founderId = item.getActualFounderId() != null ? item.getActualFounderId() : item.getFounderId();
+            vo.setFounderName(userNames.get(founderId));
+            Dispute d = lastDispute.get(item.getId());
+            if (d != null) {
+                vo.setDisputeId(d.getId());
+                vo.setDisputeStatus(d.getStatus());
+                vo.setSiteVerdict(d.getSiteVerdict());
+            }
+            SiteLiability liability = liabilityMap.get(item.getId());
+            if (liability != null) {
+                vo.setLiabilityId(liability.getId());
+                vo.setLiabilityStatus(liability.getStatus());
+            }
+            out.add(vo);
+        }
+        // 未找回的排最前，同类按判为丢失的时间倒序
+        out.sort((a, b) -> {
+            boolean ar = a.getLostRecoveredAt() != null;
+            boolean br = b.getLostRecoveredAt() != null;
+            if (ar != br) {
+                return ar ? 1 : -1;
+            }
+            LocalDateTime t1 = a.getLostAt() == null ? LocalDateTime.MIN : a.getLostAt();
+            LocalDateTime t2 = b.getLostAt() == null ? LocalDateTime.MIN : b.getLostAt();
+            return t2.compareTo(t1);
+        });
+        return out;
+    }
+
+    @Override
+    public List<InventoryItemVO> getInventory(Long dropPointId, Long operatorId) {
+        assertPointOperator(dropPointId, operatorId);
 
         LambdaQueryWrapper<FoundItem> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(FoundItem::getDropPointId, dropPointId)
@@ -409,6 +854,25 @@ public class DropPointServiceImpl implements DropPointService {
         dropPoint.setAdminId(request.getAdminId());
         dropPoint.setHasCamera(request.getHasCamera() != null ? request.getHasCamera() : 0);
         dropPoint.setCameraInfo(request.getCameraInfo());
+    }
+
+    /**
+     * 点位数据只能由该点位负责人或系统管理员碰：跨点位一律 403。
+     * 之前只校验「物品属于该点位」，没校验「你是不是这个点位的负责人」，
+     * 导致任何点位管理员都能拿别的点位 id 去核销、找回、甚至确认丢失。
+     */
+    private void assertPointOperator(Long dropPointId, Long operatorId) {
+        User operator = operatorId == null ? null : userMapper.selectById(operatorId);
+        if (operator == null) {
+            throw new BusinessException(403, "权限不足");
+        }
+        if (operator.getRole() == com.school.lostfound.enums.UserRole.SYS_ADMIN) {
+            return;
+        }
+        DropPoint point = getDropPointOrThrow(dropPointId);
+        if (!operatorId.equals(point.getAdminId())) {
+            throw new BusinessException(403, "只能操作自己负责的站点");
+        }
     }
 
     private DropPoint getDropPointOrThrow(Long id) {

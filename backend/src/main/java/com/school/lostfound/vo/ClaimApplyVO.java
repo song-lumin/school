@@ -32,6 +32,16 @@ public class ClaimApplyVO {
     private String pickupPhoto;
     private String pickupSignature;
     private LocalDateTime createdAt;
+    /** 物品自身状态：8=丢失；找到后带找回时间，便于失主在「我的认领」直接看到 */
+    private Integer itemStatus;
+    private LocalDateTime itemLostAt;
+    private LocalDateTime itemLostRecoveredAt;
+    /** 贵重物品取件码：仅审核通过后下发给本人 */
+    private String pickupCode;
+    private String lockerNo;
+    private Integer isValuable;
+    /** 1=管理员代审 */
+    private Integer reviewedByAdmin;
 
     public static ClaimApplyVO fromEntity(ClaimApply apply, String itemTitle, String claimQuestion, String claimerName) {
         ClaimApplyVO vo = new ClaimApplyVO();

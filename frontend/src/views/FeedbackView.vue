@@ -83,7 +83,7 @@
       <!-- 被下架申诉 -->
       <div v-if="activeTab === 'takedowns'" v-loading="takedownsLoading">
         <el-alert type="info" :closable="false" style="margin-bottom: 12px"
-          title="以下是您发布的、被管理员下架的内容。如认为下架有误，可提交申诉，管理员审核通过后将恢复公开。" />
+          title="这里是你自己删掉、或被管理员下架的启事与招领帖。寻物启事改好内容点「修改重提」就会回到进行中；认为下架有误也可以申诉。" />
         <el-table :data="takedownList" stripe>
           <el-table-column prop="id" label="编号" width="70" />
           <el-table-column label="类型" width="100">
@@ -102,11 +102,13 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="120" fixed="right">
+          <el-table-column label="操作" width="230" fixed="right">
             <template #default="{ row }">
+              <el-button v-if="row._type === 'notice'" link type="success" @click="openEditDialog(row)">
+                修改重提
+              </el-button>
               <el-button v-if="!row.appealStatus || row.appealStatus === 0 || row.appealStatus === 3"
                 link type="primary" @click="openAppealDialog(row)">申诉</el-button>
-              <span v-else style="color: #909399">—</span>
             </template>
           </el-table-column>
         </el-table>
@@ -211,13 +213,44 @@
         <el-button type="primary" :loading="submitting" @click="submitAppeal">提交申诉</el-button>
       </template>
     </el-dialog>
+
+    <!-- 修改并重新提交（寻物启事） -->
+    <el-dialog v-model="editVisible" title="修改启事并重新提交" width="560px">
+      <el-form label-width="88px">
+        <el-form-item label="标题" required>
+          <el-input v-model="editForm.title" maxlength="200" show-word-limit />
+        </el-form-item>
+        <el-form-item label="分类" required>
+          <el-select v-model="editForm.category" style="width: 100%">
+            <el-option v-for="c in NOTICE_CATEGORIES" :key="c" :label="c" :value="c" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input v-model="editForm.description" type="textarea" :rows="3" maxlength="500" show-word-limit />
+        </el-form-item>
+        <el-form-item label="丢失地点" required>
+          <el-input v-model="editForm.lostLocation" maxlength="100" />
+        </el-form-item>
+        <el-form-item label="丢失时间">
+          <el-date-picker v-model="editForm.lostTime" type="datetime" style="width: 100%"
+            value-format="YYYY-MM-DDTHH:mm:ss" placeholder="大概时间即可" />
+        </el-form-item>
+        <el-form-item label="联系方式" required>
+          <el-input v-model="editForm.contactInfo" maxlength="200" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editVisible = false">取消</el-button>
+        <el-button type="primary" :loading="editing" @click="submitEdit">提交并重新公开</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { disputeApi, claimApi, foundItemApi, reportApi, moderationApi } from '@/api'
+import { disputeApi, claimApi, foundItemApi, reportApi, moderationApi, lostNoticeApi } from '@/api'
 import ChatDialog from '@/components/ChatDialog.vue'
 import EvidenceUpload from '@/components/EvidenceUpload.vue'
 import type { DisputeVO, ClaimApply, FoundItem } from '@/types'
@@ -313,6 +346,52 @@ const submitDispute = async () => {
   } finally { submitting.value = false }
 }
 
+// 修改并重新提交（寻物启事）
+const NOTICE_CATEGORIES = ['电子产品', '证件卡类', '钥匙', '书籍资料', '衣物', '饰品', '生活用品', '其他']
+const editVisible = ref(false)
+const editRow = ref<any>(null)
+const editing = ref(false)
+const editForm = ref<any>({})
+
+const openEditDialog = (row: any) => {
+  editRow.value = row
+  editForm.value = {
+    title: row.title || '',
+    category: row.category || '',
+    description: row.description || '',
+    lostLocation: row.lostLocation || '',
+    lostTime: (row.lostTime || '').slice(0, 19),
+    contactInfo: row.contactInfo || ''
+  }
+  editVisible.value = true
+}
+
+const submitEdit = async () => {
+  const f = editForm.value
+  if (!f.title?.trim() || !f.category || !f.lostLocation?.trim() || !f.contactInfo?.trim()) {
+    ElMessage.warning('标题、分类、丢失地点、联系方式都要填')
+    return
+  }
+  editing.value = true
+  try {
+    await lostNoticeApi.updateNotice(editRow.value.id, {
+      title: f.title.trim(),
+      category: f.category,
+      description: f.description || undefined,
+      lostLocation: f.lostLocation.trim(),
+      lostTime: f.lostTime || undefined,
+      contactInfo: f.contactInfo.trim()
+    })
+    ElMessage.success('已修改并重新提交，这条回到「进行中」')
+    editVisible.value = false
+    await loadTakedowns()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '提交失败')
+  } finally {
+    editing.value = false
+  }
+}
+
 // 被下架申诉
 const takedownList = ref<any[]>([])
 const takedownsLoading = ref(false)
@@ -388,4 +467,13 @@ onMounted(() => {
 .feedback-container { max-width: 1200px; margin: 0 auto; }
 .contact-card { height: 100%; }
 .phone-link { color: #26745c; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* 窄屏：标签收紧字号与间距，四个页签挤得下，不再被左右箭头盖住点不中 */
+@media (max-width: 820px) {
+  .feedback-container :deep(.el-tabs__item) { padding: 0 8px !important; font-size: 12px; height: 38px; line-height: 38px; }
+  .feedback-container :deep(.el-tabs__header) { margin-bottom: 12px; }
+}
+@media (max-width: 480px) {
+  .feedback-container :deep(.el-tabs__item) { padding: 0 5px !important; font-size: 11.5px; }
+}
 </style>

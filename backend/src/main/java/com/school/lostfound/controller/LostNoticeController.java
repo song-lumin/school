@@ -52,6 +52,14 @@ public class LostNoticeController {
         return Result.success(lostNoticeService.getById(id));
     }
 
+    @PutMapping("/{id}")
+    public Result<LostNoticeVO> updateNotice(@PathVariable Long id,
+                                             @Validated @RequestBody LostNoticeRequest request,
+                                             Authentication authentication) {
+        Long userId = (Long) authentication.getPrincipal();
+        return Result.success(lostNoticeService.update(id, request, userId));
+    }
+
     @PutMapping("/{id}/close")
     public Result<LostNoticeVO> close(@PathVariable Long id, Authentication authentication) {
         Long userId = (Long) authentication.getPrincipal();

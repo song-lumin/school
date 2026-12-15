@@ -26,12 +26,15 @@
 
       <el-row :gutter="12" class="stat-row">
         <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#909399">{{ stats.pending }}</div><div class="stat-label">待投放</div><div class="stat-sub">发布未点已投放</div></el-card></el-col>
-        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#409eff">{{ stats.placed }}</div><div class="stat-label">已投放</div><div class="stat-sub">含在站+已领待补</div></el-card></el-col>
-        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#e6a23c">{{ stats.picked }}</div><div class="stat-label">已领取</div><div class="stat-sub">失主已取走实物</div></el-card></el-col>
-        <el-col :span="4"><el-card shadow="never" class="stat-card stat-physical"><div class="stat-value" style="color:#67c23a">{{ stats.onSite }}</div><div class="stat-label">在站实物数</div><div class="stat-sub">= 已投放 - 已领取</div></el-card></el-col>
+        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#409eff">{{ stats.placed }}</div><div class="stat-label">已投放</div><div class="stat-sub">公开 + 认领中</div></el-card></el-col>
+        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#e6a23c">{{ stats.picked }}</div><div class="stat-label">已领取</div><div class="stat-sub">保障期内 · 未核对完结</div></el-card></el-col>
+        <el-col :span="4"><el-card shadow="never" class="stat-card stat-physical"><div class="stat-value" style="color:#67c23a">{{ stats.onSite }}</div><div class="stat-label">在站实物数</div><div class="stat-sub">公开 + 认领中 + 待归还</div></el-card></el-col>
         <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#e6a23c">{{ stats.checking }}</div><div class="stat-label">待核对</div><div class="stat-sub">hand_in_status=1</div></el-card></el-col>
         <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#67c23a">{{ stats.checked }}</div><div class="stat-label">已核对</div><div class="stat-sub">已发/待补发积分</div></el-card></el-col>
       </el-row>
+      <div class="stats-note">
+        <span>以上六项都只统计「{{ selectedPointName }}」，与管理工作台「数据仪表盘」的全校数字不是同一范围。</span>
+      </div>
 
       <el-tabs v-model="activeTab" @tab-change="onTabChange">
         <el-tab-pane label="在站管理清单" name="active">
@@ -50,8 +53,6 @@
             </el-select>
             <el-button @click="resetFilter">重置</el-button>
           </div>
-          <el-alert type="info" :closable="false" style="margin:12px 0"
-            title="巡检要点：对照本清单清点实物。若同一实物对应多条招领帖（重复/虚假投放），选中可疑帖点'管理员下架'并填写原因；失主已先领取的，查看领取凭证后点'核对补发'。" />
           <el-table :data="activeList" v-loading="loading" stripe>
             <el-table-column prop="item.id" label="ID" width="70" />
             <el-table-column label="图片" width="80">
@@ -73,12 +74,15 @@
               <template #default="{ row }">
                 <router-link :to="`/items/${row.item.id}`" class="item-link">{{ row.item.title }}</router-link>
                 <div class="sub-text">{{ row.item.foundLocation }} · {{ formatTime(row.item.publishedAt) }}</div>
+                <div v-if="row.item.isValuable === 1" class="sub-text locker-chip">
+                  贵重 · 储物柜 {{ row.item.lockerNo || '未登记柜号' }}
+                </div>
               </template>
             </el-table-column>
             <el-table-column label="分类" width="100"><template #default="{ row }"><el-tag size="small">{{ row.item.category || '-' }}</el-tag></template></el-table-column>
             <el-table-column label="业务状态" width="130"><template #default="{ row }"><el-tag size="small" :type="bizTag(row).type">{{ bizTag(row).text }}</el-tag></template></el-table-column>
             <el-table-column label="核对状态" width="130"><template #default="{ row }"><el-tag size="small" :type="checkTag(row).type">{{ checkTag(row).text }}</el-tag></template></el-table-column>
-            <el-table-column label="操作" width="300" fixed="right">
+            <el-table-column label="操作" width="400" fixed="right">
               <template #default="{ row }">
                 <el-button v-if="row.item.itemStatus === 7" type="success" size="small" :loading="returnInLoading" @click="handleReturnIn(row)">确认归还入库</el-button>
                 <el-button v-if="row.handInStatus === 1" type="primary" size="small" @click="openCheckDialog(row)">{{ row.item.itemStatus === 3 ? '核对补发' : '核对发分' }}</el-button>
@@ -86,6 +90,61 @@
               </template>
             </el-table-column>
             <template #empty><el-empty description="在站暂无物品" /></template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane :label="lostTabLabel" name="lost">
+          <div class="filter-bar" style="margin-top: 4px">
+            <el-radio-group v-model="lostFilter.state">
+              <el-radio-button value="all">全部 {{ lostList.length }}</el-radio-button>
+              <el-radio-button value="lost">丢失 {{ lostPendingCount }}</el-radio-button>
+              <el-radio-button value="recovered">已找回 {{ lostList.length - lostPendingCount }}</el-radio-button>
+            </el-radio-group>
+            <el-select v-model="lostFilter.category" placeholder="全部分类" clearable style="width: 150px">
+              <el-option v-for="c in lostCategories" :key="c" :label="c" :value="c" />
+            </el-select>
+          </div>
+          <el-table :data="lostFiltered" v-loading="loading" stripe style="margin-top: 12px">
+            <el-table-column prop="item.id" label="ID" width="70" />
+            <el-table-column label="图片" width="80">
+              <template #default="{ row }">
+                <el-image
+                  v-if="row.item.images && row.item.images.length && !isPlaceholderImage(row.item.images[0])"
+                  :src="row.item.images[0]"
+                  :preview-src-list="row.item.images"
+                  fit="cover"
+                  style="width:48px;height:48px;border-radius:4px"
+                  preview-teleported
+                >
+                  <template #error><div class="thumb-fallback"><el-icon><Box /></el-icon></div></template>
+                </el-image>
+                <div v-else class="thumb-fallback"><el-icon><Box /></el-icon></div>
+              </template>
+            </el-table-column>
+            <el-table-column label="物品" min-width="220">
+              <template #default="{ row }">
+                <router-link :to="`/items/${row.item.id}`" class="item-link">{{ row.item.title }}</router-link>
+                <div class="sub-text">{{ row.item.foundLocation }}<template v-if="row.item.lostAt"> · 判丢 {{ formatTime(row.item.lostAt) }}</template></div>
+              </template>
+            </el-table-column>
+            <el-table-column label="分类" width="110">
+              <template #default="{ row }"><el-tag size="small">{{ row.item.category || '-' }}</el-tag></template>
+            </el-table-column>
+            <el-table-column label="状态" width="190">
+              <template #default="{ row }">
+                <el-tag v-if="row.item.takenAt" size="small" type="info">{{ formatTime(row.item.takenAt) }} 已取走</el-tag>
+                <el-tag v-else-if="row.item.lostRecoveredAt" size="small" type="success">{{ formatTime(row.item.lostRecoveredAt) }} 已找回</el-tag>
+                <el-tag v-else size="small" type="danger">丢失</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="286" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="!row.item.lostRecoveredAt" type="success" size="small" :loading="lostRecoveredLoading" @click="handleLostRecovered(row)">找回</el-button>
+                <el-button v-else-if="!row.item.takenAt" type="primary" size="small" :loading="lostTakenLoading" @click="handleLostTaken(row)">失主已取走</el-button>
+                <el-button type="danger" size="small" plain @click="openTakedownDialog(row)">管理员下架</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="本站点暂无丢失物品" /></template>
           </el-table>
         </el-tab-pane>
 
@@ -143,7 +202,7 @@
                   :src="row.evidenceImages[0]"
                   :preview-src-list="row.evidenceImages"
                   fit="cover"
-                  style="width: 40px; height: 40px; border-radius: 3px"
+                  style="width: 48px; height: 48px; border-radius: 3px; cursor: zoom-in"
                   preview-teleported
                 >
                   <template #error><div class="thumb-fallback"><el-icon><Box /></el-icon></div></template>
@@ -178,8 +237,9 @@
                 <div v-if="row.pointCheckNote" class="check-note">{{ row.pointCheckNote }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="260" fixed="right">
+            <el-table-column label="操作" :width="isSysAdmin ? 340 : 260" fixed="right">
               <template #default="{ row }">
+                <el-button v-if="isSysAdmin && row.status === 4" size="small" type="warning" @click="gotoDisputeCredit(row)">处置积分</el-button>
                 <el-button size="small" type="primary" plain @click="openDisputeCheck(row)">
                   {{ row.pointCheckedAt ? '补充核验' : '现场核验' }}
                 </el-button>
@@ -374,7 +434,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Box } from '@element-plus/icons-vue'
 import { dropPointApi, moderationApi, archiveApi, disputeApi, cameraLogAdminApi } from '@/api'
@@ -417,6 +477,8 @@ const takedownDialogVisible = ref(false)
 const takedownSubmitting = ref(false)
 const takedownReason = ref('')
 const returnInLoading = ref(false)
+const lostRecoveredLoading = ref(false)
+const lostTakenLoading = ref(false)
 
 // ===== 纠纷核验（回填事实 + 可选结论：前三项当场结案，OTHER 转系统管理员） =====
 const pointDisputes = ref<any[]>([])
@@ -585,7 +647,8 @@ const withinWarranty = (row: InventoryRow): boolean => {
 }
 const isArchived = (row: InventoryRow) => {
   const s = row.item.itemStatus
-  if (s === 0 || s === 5) return true
+  // 作废 / 超期 / 已归档 都不属于「在站」，进留档区看
+  if (s === 0 || s === 4 || s === 5) return true
   if (s === 3) {
     // 已领取：已核对完结 或 过了7天保障期 → 入留档
     if (row.handInStatus === 2) return true
@@ -595,23 +658,32 @@ const isArchived = (row: InventoryRow) => {
 }
 
 const stats = computed(() => {
-  const s = { pending: 0, placed: 0, picked: 0, onSite: 0, checking: 0, checked: 0 }
+  const s = { pending: 0, placed: 0, picked: 0, onSite: 0, checking: 0, checked: 0, lost: 0 }
   inventory.value.forEach(r => {
     if (isArchived(r)) return
     const st = r.item.itemStatus
+    // 丢失 = 实物已不在站：只计入丢失数，不参与在站与核对统计
+    if (st === 8) { s.lost++; return }
     if (st === 6) s.pending++
     if (st === 1 || st === 2) s.placed++
     if (st === 3 && withinWarranty(r)) s.picked++
-    if (st === 1 || st === 2) s.onSite++
+    // 在站实物 = 此刻还在站点的件：公开 + 认领中 + 待归还
+    if (st === 1 || st === 2 || st === 7) s.onSite++
     if (r.handInStatus === 1) s.checking++
     if (r.handInStatus === 2) s.checked++
   })
   return s
 })
 
+/** 当前站点名，用于卡片口径说明 */
+const selectedPointName = computed(() =>
+  myPoints.value.find(p => p.id === selectedPointId.value)?.name || '当前站点')
+
 const activeList = computed(() => {
   return inventory.value.filter(r => {
     if (isArchived(r)) return false
+    // 丢失件不在站，单独进「丢失物品」页签
+    if (r.item.itemStatus === 8) return false
     if (filter.value.keyword) {
       const k = filter.value.keyword.toLowerCase()
       const hay = `${r.item.title} ${r.item.description || ''} ${r.item.foundLocation || ''}`.toLowerCase()
@@ -632,6 +704,24 @@ const activeList = computed(() => {
 })
 
 
+/** 丢失物品：实物已不在站，只在本页签处理「找回」与下架 */
+const lostList = computed(() => inventory.value.filter(r => r.item.itemStatus === 8))
+const lostTabLabel = computed(() => `丢失物品 (${lostList.value.length})`)
+
+const lostFilter = reactive<{ state: 'all' | 'lost' | 'recovered'; category: string }>({ state: 'all', category: '' })
+const lostPendingCount = computed(() => lostList.value.filter(r => !r.item.lostRecoveredAt).length)
+const lostCategories = computed(() => {
+  const set = new Set<string>()
+  lostList.value.forEach(r => { if (r.item.category) set.add(r.item.category as string) })
+  return [...set]
+})
+const lostFiltered = computed(() => lostList.value.filter(r => {
+  if (lostFilter.state === 'lost' && r.item.lostRecoveredAt) return false
+  if (lostFilter.state === 'recovered' && !r.item.lostRecoveredAt) return false
+  if (lostFilter.category && r.item.category !== lostFilter.category) return false
+  return true
+}))
+
 const bizTag = (row: InventoryRow) => {
   const st = row.item.itemStatus
   if (st === 6) return { type: 'info', text: '待投放' }
@@ -641,6 +731,10 @@ const bizTag = (row: InventoryRow) => {
   if (st === 3) return withinWarranty(row)
     ? { type: 'primary', text: '已领取(保障期内)' }
     : { type: 'info', text: '已领取(过保)' }
+  if (st === 0) return { type: 'info', text: '已作废' }
+  if (st === 4) return { type: 'info', text: '已归档' }
+  if (st === 5) return { type: 'info', text: '已超期' }
+  if (st === 8) return { type: 'danger', text: '丢失' }
   return { type: 'info', text: '未知' }
 }
 const checkTag = (row: InventoryRow) => {
@@ -722,6 +816,34 @@ const handleReturnIn = async (row: InventoryRow) => {
   } finally { returnInLoading.value = false }
 }
 
+const handleLostRecovered = async (row: InventoryRow) => {
+  if (!selectedPointId.value) return
+  lostRecoveredLoading.value = true
+  try {
+    await dropPointApi.lostRecovered(selectedPointId.value, row.item.id)
+    ElMessage.success('已标记为「找到」')
+    fetchAll()
+  } finally { lostRecoveredLoading.value = false }
+}
+
+/** 失主已取走：找回之后的最后一步，登记完这件就等系统归档 */
+const handleLostTaken = async (row: InventoryRow) => {
+  if (lostTakenLoading.value) return
+  lostTakenLoading.value = true
+  try {
+    await dropPointApi.lostTaken(row.item.id)
+    ElMessage.success('已登记失主取走')
+    fetchAll()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '登记失败')
+  } finally { lostTakenLoading.value = false }
+}
+
+/** 系统管理员视角：本页只核事实，积分处置回管理工作台执行（无需回滚的也在那里点确定结案） */
+const gotoDisputeCredit = (row: any) => {
+  window.location.href = `/admin?tab=disputes&dispute=${row.id}`
+}
+
 watch(selectedPointId, () => fetchAll())
 onMounted(async () => { await fetchMyPoints(); fetchAll(); fetchPointDisputes(); fetchCameraLogs() })
 </script>
@@ -735,9 +857,12 @@ onMounted(async () => { await fetchMyPoints(); fetchAll(); fetchPointDisputes();
 .stat-label { font-size: 13px; color: #333; margin-top: 2px; }
 .stat-sub { font-size: 11px; color: #999; margin-top: 2px; }
 .stat-physical { background: #f0f9eb; }
+.stats-note { font-size: 12px; color: #8a9a91; line-height: 1.7; margin: 2px 0 10px; }
+.stats-note-lost { display: block; color: #b4552c; margin-top: 2px; }
 .filter-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .item-link { color: #26745c; font-weight: 500; }
 .sub-text { font-size: 12px; color: #999; margin-top: 2px; }
+.locker-chip { color: #b06a1f; }
 .thumb-fallback {
   display: grid;
   place-items: center;

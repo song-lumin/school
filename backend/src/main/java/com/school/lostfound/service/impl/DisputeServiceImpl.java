@@ -376,7 +376,9 @@ public class DisputeServiceImpl implements DisputeService {
         if (status != null) {
             wrapper.eq(Dispute::getStatus, status);
         }
-        wrapper.orderByAsc(Dispute::getStatus).orderByDesc(Dispute::getCreatedAt);
+        // 排序：需要你处置的排最前（待积分处置 4 → 处理中 3 → 未处理 0 → 已结案通过 1 → 已结案驳回 2），
+        // 同一组内按提交时间倒序，避免已结案的单把待办挤到后面几页
+        wrapper.last("order by case status when 4 then 0 when 3 then 1 when 0 then 2 when 1 then 3 else 4 end asc, created_at desc");
 
         IPage<Dispute> result = disputeMapper.selectPage(new Page<>(page, size), wrapper);
 
@@ -429,7 +431,9 @@ public class DisputeServiceImpl implements DisputeService {
         if (status != null) {
             wrapper.eq(Dispute::getStatus, status);
         }
-        wrapper.orderByAsc(Dispute::getStatus).orderByDesc(Dispute::getCreatedAt);
+        // 排序：需要你处置的排最前（待积分处置 4 → 处理中 3 → 未处理 0 → 已结案通过 1 → 已结案驳回 2），
+        // 同一组内按提交时间倒序，避免已结案的单把待办挤到后面几页
+        wrapper.last("order by case status when 4 then 0 when 3 then 1 when 0 then 2 when 1 then 3 else 4 end asc, created_at desc");
 
         IPage<Dispute> result = disputeMapper.selectPage(new Page<>(page, size), wrapper);
         Page<DisputeVO> voPage = new Page<>(result.getCurrent(), result.getSize(), result.getTotal());
@@ -526,6 +530,12 @@ public class DisputeServiceImpl implements DisputeService {
             log.info("站点直接驳回：disputeId={}, pointId={}, checker={}",
                     dispute.getId(), point.getId(), operatorId);
             return;
+        }
+
+        // 站点已判「丢失」：实物确实不在架上，先下架进丢失管理，别再挂在公开池里误导人；
+        // 之后系统管理员确认结案，或站点找到后标记「已找回」重新公开。
+        if ("LOST".equals(dispute.getSiteDispose())) {
+            markItemLost(dispute.getItemId());
         }
 
         dispute.setStatus(STATUS_CREDIT_PENDING);
@@ -727,6 +737,57 @@ public class DisputeServiceImpl implements DisputeService {
         handleInternal(id, request, operatorId, false);
     }
 
+    /** 判为丢失：状态置 8 并记下进丢失管理的时间（已有时间不覆盖） */
+    private void markItemLost(Long itemId) {
+        if (itemId == null) {
+            return;
+        }
+        FoundItem item = foundItemMapper.selectById(itemId);
+        if (item == null || (item.getItemStatus() != null
+                && item.getItemStatus().equals(ItemStatus.LOST.getCode()))) {
+            return;
+        }
+        if (item.getLostAt() == null) {
+            item.setLostAt(LocalDateTime.now());
+        }
+        foundItemMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<FoundItem>()
+                .eq(FoundItem::getId, item.getId())
+                .set(FoundItem::getItemStatus, ItemStatus.LOST.getCode())
+                .set(FoundItem::getLostAt, item.getLostAt())
+                .set(FoundItem::getLostRecoveredAt, null)
+                .set(FoundItem::getClaimedAt, null));
+    }
+
+    /** 驳回丢失结论：物品回到公开待认领，清掉丢失管理的时间戳，并叫站点把实物重新上架 */
+    private void restoreItemFromLost(Dispute dispute, Long operatorId) {
+        if (!"LOST".equals(dispute.getSiteDispose()) || dispute.getItemId() == null) {
+            return;
+        }
+        FoundItem item = foundItemMapper.selectById(dispute.getItemId());
+        if (item == null || item.getItemStatus() == null
+                || !item.getItemStatus().equals(ItemStatus.LOST.getCode())) {
+            return;
+        }
+        foundItemMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<FoundItem>()
+                .eq(FoundItem::getId, item.getId())
+                .set(FoundItem::getItemStatus, ItemStatus.PUBLIC.getCode())
+                .set(FoundItem::getLostAt, null)
+                .set(FoundItem::getLostRecoveredAt, null)
+                .set(FoundItem::getClaimedAt, null)
+                .set(FoundItem::getPublishedAt, LocalDateTime.now())
+                .set(FoundItem::getExpireWarningSent, 0));
+
+        DropPoint point = item.getDropPointId() == null ? null : dropPointMapper.selectById(item.getDropPointId());
+        if (point != null && point.getAdminId() != null) {
+            messageService.push(point.getAdminId(), "丢失结论已被驳回 · 请重新上架（工单#" + dispute.getId() + "）",
+                    "系统管理员认为「" + item.getTitle() + "」并未丢失，已把它从丢失管理恢复到公开待认领。"
+                            + "请核对实物后重新上架；若确有丢失证据，请在工单下补充说明后重新提交。",
+                    "DISPUTE", item.getId(), dispute.getApplyId());
+        }
+        log.info("丢失结论被驳回，物品回归公开池：disputeId={}, itemId={}, operator={}",
+                dispute.getId(), item.getId(), operatorId);
+    }
+
     /**
      * 定责执行体，管理员定责与站点现场结案共用同一套状态/积分处理。
      * fromSiteCheck=true 表示站点刚做完现场核验直接出结论：这本来就是点位负责人的职责，
@@ -758,6 +819,8 @@ public class DisputeServiceImpl implements DisputeService {
             }
         } else {
             dispute.setStatus(STATUS_REJECTED);
+            // 驳回站点「丢失」结论：不把物品放回去，它就永远卡在丢失管理里没人收尾
+            restoreItemFromLost(dispute, operatorId);
         }
 
         // 站点没回填就定责：强制标记「站点未响应」并记录标记时间，谁也不能把这笔失职抹掉
@@ -1077,7 +1140,12 @@ public class DisputeServiceImpl implements DisputeService {
         if (!dispose.isBlank() && !"NONE".equals(dispose)) {
             switch (dispose) {
                 case "VOIDED" -> item.setItemStatus(ItemStatus.VOIDED.getCode());
-                case "LOST" -> item.setItemStatus(ItemStatus.LOST.getCode());
+                case "LOST" -> {
+                    item.setItemStatus(ItemStatus.LOST.getCode());
+                    if (item.getLostAt() == null) {
+                        item.setLostAt(LocalDateTime.now());
+                    }
+                }
                 case "RETURNING" -> item.setItemStatus(ItemStatus.RETURNING.getCode());
                 case "PUBLIC" -> item.setItemStatus(ItemStatus.PUBLIC.getCode());
                 default -> throw new BusinessException(400, "未知的物品处置方式：" + dispose);
@@ -1425,6 +1493,16 @@ public class DisputeServiceImpl implements DisputeService {
 
         dispute.setHandleResult(outcome);
 
+        // 已经取件/归档/作废的实物，不可能再「被他人拿走」或「从未投放」：
+        // 这条拦住站点把已交付的物品改回「丢失待查」，否则失主手里的东西在系统里又丢了。
+        boolean itemClosed = item.getItemStatus() != null
+                && (item.getItemStatus().equals(ItemStatus.PICKED_UP.getCode())
+                || item.getItemStatus().equals(ItemStatus.ARCHIVED.getCode())
+                || item.getItemStatus().equals(ItemStatus.VOIDED.getCode()));
+        if (itemClosed && !RESULT_FOUND.equals(outcome)) {
+            throw new BusinessException(409, "这件已经取件/归档，不能再判「丢失」或「未投放」；如确有争议请走损坏或其他核查");
+        }
+
         if (RESULT_FOUND.equals(outcome)) {
             // 实物在站：误报，不动状态与积分，认领人继续按正常流程取件
             messageService.push(apply.getClaimerId(), "取件核查 · 实物在站",
@@ -1436,14 +1514,67 @@ public class DisputeServiceImpl implements DisputeService {
         }
 
         if (RESULT_STOLEN.equals(outcome)) {
-            // 被他人拿走：发布人已正常投放，无责；物品挂起待查，认领人保留资格
-            item.setItemStatus(ItemStatus.LOST.getCode());
-            foundItemMapper.updateById(item);
+            // 被他人拿走：发布人已正常投放，无责；物品转「丢失待查」，等站点「已找回（重新公开）」或「确认丢失（归档）」收尾
+            boolean alreadyLost = item.getItemStatus() != null && item.getItemStatus().equals(ItemStatus.LOST.getCode());
+            if (item.getLostAt() == null) {
+                // 进丢失管理的起点；结案会再走一遍本分支，不能把时间往后推
+                item.setLostAt(LocalDateTime.now());
+            }
+            // 最终结论是「找不回来」：之前若有「已找回」标记必须清掉，否则一件东西会同时是找回和丢失
+            foundItemMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<FoundItem>()
+                    .eq(FoundItem::getId, item.getId())
+                    .set(FoundItem::getItemStatus, ItemStatus.LOST.getCode())
+                    .set(FoundItem::getLostAt, item.getLostAt())
+                    .set(FoundItem::getLostRecoveredAt, null)
+                    .set(FoundItem::getClaimedAt, null));
+
+            // 申请不能停在「待取件」：实物已不在站点，再挂着只会让失主空跑一趟
+            apply.setApplyStatus(ClaimStatus.REJECTED.getCode());
+            apply.setRejectReason("物品丢失，本次认领终止（工单#" + dispute.getId()
+                    + "）：站点核查确认实物已被他人拿走。物品找回后站点会直接通知你到站领取，不再重开线上认领。");
+            claimApplyMapper.updateById(apply);
+
+            // 同物品其他还没走完的申请一并关闭：去向未明，谁都不能取件
+            List<ClaimApply> otherOpen = claimApplyMapper.selectList(new LambdaQueryWrapper<ClaimApply>()
+                    .eq(ClaimApply::getItemId, item.getId())
+                    .ne(ClaimApply::getId, apply.getId())
+                    .in(ClaimApply::getApplyStatus, ClaimStatus.PENDING.getCode(),
+                            ClaimStatus.LOCKED.getCode(), ClaimStatus.APPROVED_WAITING_PICKUP.getCode()));
+            for (ClaimApply other : otherOpen) {
+                other.setApplyStatus(ClaimStatus.REJECTED.getCode());
+                other.setRejectReason("物品丢失，本次认领终止（工单#" + dispute.getId()
+                        + "）：物品找回后站点会直接通知你到站领取，不再重开线上认领。");
+                claimApplyMapper.updateById(other);
+                messageService.push(other.getClaimerId(), "认领终止 · 物品丢失",
+                        "你申请的物品「" + item.getTitle() + "」经站点核查已被他人拿走，本次认领终止。物品找回后站点会直接通知你到站领取。",
+                        "DISPUTE", item.getId(), other.getId());
+            }
+
+            // 到站跑空但本人无责：给认领人一笔「跑空补偿 +1」，与「成交才发的认领 +1」分开记账，演示时能分清
+            if (apply.getClaimerId() != null) {
+                creditService.issueCreditOnce(apply.getClaimerId(), 1, "LOST_VISIT",
+                        item.getId(), apply.getId(),
+                        "到站找不到实物，非本人责任，跑空补偿 +1（工单#" + dispute.getId() + "）", operatorId);
+            }
+            if (alreadyLost) {
+                // 系统管理员结案（EXECUTE）会再走一遍本分支；状态与申请早已落好，通知在站点提交结论时已发过，不再重复打扰双方
+                log.info("找不到物品核查：物品已是丢失待查，只关申请、不重复通知。disputeId={}", dispute.getId());
+                return;
+            }
+
             messageService.push(apply.getClaimerId(), "取件核查 · 实物已被他人拿走",
                     "你申报的「找不到物品」（工单#" + dispute.getId() + "）经核查：物品「" + item.getTitle()
-                            + "」在站点已被他人拿走。物品已转「丢失待查」，发布人不担责，你的取件资格予以保留，请等待站点进一步处理。",
+                            + "」在站点已被他人拿走。本次认领终止，但这不是你的责任——不计驳回次数、不扣诚信分。"
+                            + "跑这一趟不是白跑：跑空补偿 +1 已计入你的诚信分。物品找回后站点会直接通知你到站领取。",
                     "DISPUTE", item.getId(), apply.getId());
-            log.info("找不到物品核查：实物被他人拿走，物品转丢失待查。disputeId={}, itemId={}",
+            Long publisherId = item.getActualFounderId() != null ? item.getActualFounderId() : item.getFounderId();
+            if (publisherId != null) {
+                messageService.push(publisherId, "取件核查 · 物品在站被他人拿走",
+                        "你招领的物品「" + item.getTitle() + "」经站点核查，在站点已被他人拿走，已转「丢失待查」。"
+                                + "你已正常投放实物，本单不认定你的责任；站点会继续调取监控并留意是否有人送回，找回后重新公开，确认找不回则归档结束。",
+                        "DISPUTE", item.getId(), null);
+            }
+            log.info("找不到物品核查：实物被他人拿走，物品转丢失待查、认领申请已关闭。disputeId={}, itemId={}",
                     dispute.getId(), item.getId());
             return;
         }

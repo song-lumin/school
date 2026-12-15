@@ -1,6 +1,8 @@
 # 构建阶段：Maven + JDK 17
 FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /app
+# 走国内镜像，Maven Central 直连经常超时
+RUN mkdir -p /root/.m2 && printf '%s' '<settings><mirrors><mirror><id>aliyun</id><mirrorOf>central</mirrorOf><url>https://maven.aliyun.com/repository/public</url></mirror></mirrors></settings>' > /root/.m2/settings.xml
 COPY pom.xml .
 RUN mvn dependency:go-offline -q
 COPY src ./src

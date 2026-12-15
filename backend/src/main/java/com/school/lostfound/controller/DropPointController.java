@@ -2,10 +2,13 @@ package com.school.lostfound.controller;
 
 import com.school.lostfound.dto.CheckRequest;
 import com.school.lostfound.dto.DropPointRequest;
+import com.school.lostfound.dto.SiteLiabilityRequest;
 import com.school.lostfound.entity.FoundItem;
 import com.school.lostfound.service.DropPointService;
 import com.school.lostfound.vo.ClaimApplyVO;
 import com.school.lostfound.vo.InventoryItemVO;
+import com.school.lostfound.vo.LostItemVO;
+import com.school.lostfound.vo.SiteLiabilityVO;
 import com.school.lostfound.vo.DropPointVO;
 import com.school.lostfound.vo.Result;
 import jakarta.validation.Valid;
@@ -55,14 +58,14 @@ public class DropPointController {
 
     @GetMapping("/{id}/items")
     @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
-    public Result<List<FoundItem>> getPendingItems(@PathVariable Long id) {
-        return Result.success(dropPointService.getPendingItems(id));
+    public Result<List<FoundItem>> getPendingItems(@PathVariable Long id, Authentication authentication) {
+        return Result.success(dropPointService.getPendingItems(id, (Long) authentication.getPrincipal()));
     }
 
     @GetMapping("/{id}/pending-pickups")
     @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
-    public Result<List<ClaimApplyVO>> getPendingPickups(@PathVariable Long id) {
-        return Result.success(dropPointService.getPendingPickups(id));
+    public Result<List<ClaimApplyVO>> getPendingPickups(@PathVariable Long id, Authentication authentication) {
+        return Result.success(dropPointService.getPendingPickups(id, (Long) authentication.getPrincipal()));
     }
 
     @PutMapping("/{id}/check")
@@ -88,9 +91,76 @@ public class DropPointController {
         return Result.success("已确认归还入库，物品重新公开待认领", outcome);
     }
 
+    @PutMapping("/{id}/items/{itemId}/lost-recovered")
+    @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
+    public Result<String> lostRecovered(@PathVariable Long id,
+                                        @PathVariable Long itemId,
+                                        Authentication authentication) {
+        Long userId = (Long) authentication.getPrincipal();
+        String outcome = dropPointService.lostRecovered(id, itemId, userId);
+        return Result.success("已标记为已找回：物品不再重新公开，实物请线下联系站点取回", outcome);
+    }
+
+    @PutMapping("/{id}/items/{itemId}/lost-confirm")
+    @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
+    public Result<String> lostConfirmed(@PathVariable Long id,
+                                        @PathVariable Long itemId,
+                                        Authentication authentication) {
+        Long userId = (Long) authentication.getPrincipal();
+        String outcome = dropPointService.lostConfirmed(id, itemId, userId);
+        return Result.success("已确认丢失：物品归档结束，这一单到此终止", outcome);
+    }
+
+    /** 失主已取走：找回之后的最后一步，物品仍留在丢失清单，满 7 天自动归档 */
+    @PutMapping("/lost/{itemId}/taken")
+    @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
+    public Result<String> lostTaken(@PathVariable Long itemId, Authentication authentication) {
+        Long userId = (Long) authentication.getPrincipal();
+        String outcome = dropPointService.lostTaken(itemId, userId);
+        return Result.success("已登记失主取走：奖励按件只结算一次", outcome);
+    }
+
+    @GetMapping("/lost/list")
+    @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
+    public Result<List<LostItemVO>> lostItems(@RequestParam(required = false) String state,
+                                              Authentication authentication) {
+        Long userId = (Long) authentication.getPrincipal();
+        return Result.success(dropPointService.listLostItems(state, userId));
+    }
+
+    /** 认定「站点保管不当」：只生成线下赔偿 / 督办记录，不进学生诚信分 */
+    @PostMapping("/lost/{itemId}/liability")
+    @PreAuthorize("hasRole('SYS_ADMIN')")
+    public Result<SiteLiabilityVO> flagSiteCustody(@PathVariable Long itemId,
+                                                   @RequestBody(required = false) SiteLiabilityRequest request,
+                                                   Authentication authentication) {
+        Long userId = (Long) authentication.getPrincipal();
+        String description = request == null ? null : request.getDescription();
+        return Result.success("已生成站点督办，点位负责人已收到通知",
+                dropPointService.flagSiteCustody(itemId, description, userId));
+    }
+
+    @GetMapping("/site-liabilities")
+    @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
+    public Result<List<SiteLiabilityVO>> siteLiabilities(@RequestParam(required = false) Integer status,
+                                                         Authentication authentication) {
+        Long userId = (Long) authentication.getPrincipal();
+        return Result.success(dropPointService.listSiteLiabilities(status, userId));
+    }
+
+    @PutMapping("/site-liabilities/{id}/resolve")
+    @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
+    public Result<Void> resolveSiteLiability(@PathVariable Long id,
+                                             @RequestBody(required = false) SiteLiabilityRequest request,
+                                             Authentication authentication) {
+        Long userId = (Long) authentication.getPrincipal();
+        dropPointService.resolveSiteLiability(id, request == null ? null : request.getDescription(), userId);
+        return Result.success("督办已标记为处置完成", null);
+    }
+
     @GetMapping("/{id}/inventory")
     @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
-    public Result<List<InventoryItemVO>> getInventory(@PathVariable Long id) {
-        return Result.success(dropPointService.getInventory(id));
+    public Result<List<InventoryItemVO>> getInventory(@PathVariable Long id, Authentication authentication) {
+        return Result.success(dropPointService.getInventory(id, (Long) authentication.getPrincipal()));
     }
 }

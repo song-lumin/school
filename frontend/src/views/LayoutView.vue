@@ -16,18 +16,16 @@
           <el-menu-item index="/home">首页</el-menu-item>
           <el-menu-item index="/items">失物招领</el-menu-item>
           <el-menu-item index="/notices">寻物启事</el-menu-item>
-          <el-menu-item index="/claims" v-if="userStore.isLoggedIn">认领管理</el-menu-item>
-          <el-menu-item index="/feedback" v-if="userStore.isLoggedIn">反馈中心</el-menu-item>
-          <el-menu-item index="/messages" v-if="userStore.isLoggedIn">
-            消息中心<span class="msg-menu-badge" v-if="unreadCount > 0">{{ unreadCount }}</span>
-          </el-menu-item>
-
-
+          <el-menu-item index="/claims" v-if="userStore.isLoggedIn && !userStore.isAdmin && !userStore.isPointAdmin">认领管理</el-menu-item>
+          <el-menu-item index="/feedback" v-if="userStore.isLoggedIn && !userStore.isAdmin && !userStore.isPointAdmin">反馈中心</el-menu-item>
           <el-menu-item index="/point-admin" v-if="userStore.isPointAdmin || userStore.isAdmin">
             点位工作台<span class="admin-badge" v-if="userStore.isAdmin">管</span>
           </el-menu-item>
           <el-menu-item index="/admin" v-if="userStore.isAdmin">
             管理工作台<span class="admin-badge">系统</span>
+          </el-menu-item>
+          <el-menu-item index="/messages" v-if="userStore.isLoggedIn" class="menu-messages">
+            消息中心<span class="msg-menu-badge" v-if="unreadCount > 0">{{ unreadCount }}</span>
           </el-menu-item>
         </el-menu>
         <div class="header-right">
@@ -97,9 +95,46 @@ const refreshUnread = async () => {
   }
 }
 
+// 空闲时预取常用页面的代码包：点菜单时不用等下载，切换几乎瞬时
+const prefetchPages = () => {
+  const jobs: Array<() => Promise<unknown>> = [
+    () => import('@/views/ItemListView.vue'),
+    () => import('@/views/LostNoticeListView.vue')
+  ]
+  if (userStore.isAdmin) {
+    jobs.push(() => import('@/views/AdminView.vue'), () => import('@/views/PointAdminView.vue'))
+  } else if (userStore.isPointAdmin) {
+    jobs.push(() => import('@/views/PointAdminView.vue'))
+  } else if (userStore.isLoggedIn) {
+    jobs.push(() => import('@/views/FeedbackView.vue'), () => import('@/views/ClaimListView.vue'))
+  }
+  if (userStore.isLoggedIn) {
+    jobs.push(() => import('@/views/MessageView.vue'))
+  }
+  const run = (i: number) => {
+    if (i >= jobs.length) return
+    try {
+      jobs[i]().catch(() => {}).finally(() => window.setTimeout(() => run(i + 1), 150))
+    } catch (e) {
+      window.setTimeout(() => run(i + 1), 150)
+    }
+  }
+  run(0)
+}
+
+const runWhenIdle = (cb: () => void) => {
+  const w = window as any
+  if (typeof w.requestIdleCallback === 'function') {
+    w.requestIdleCallback(cb, { timeout: 1500 })
+  } else {
+    window.setTimeout(cb, 500)
+  }
+}
+
 onMounted(() => {
   refreshUnread()
   unreadTimer = window.setInterval(refreshUnread, 60000)
+  runWhenIdle(prefetchPages)
 })
 
 onUnmounted(() => {
@@ -194,6 +229,10 @@ const handleCommand = async (command: string) => {
   padding: 0 13px;
   color: #5b6961;
   font-size: 13px;
+}
+
+.header-menu :deep(.menu-messages) {
+  margin-left: 0;
 }
 
 .admin-badge {
@@ -294,13 +333,20 @@ const handleCommand = async (command: string) => {
   margin: 0;
 }
 
+/* 窄屏：菜单换行铺开，全部可见可点（原来横向滚动会把右侧菜单裁掉、点了没反应） */
 @media (max-width: 1100px) {
-  .header-content { flex-wrap: wrap; padding: 0 20px 8px; }
-  .logo { min-height: 62px; }
+  .header-content { flex-wrap: wrap; padding: 0 16px 6px; }
+  .logo { min-height: 58px; }
   .header-right { margin-left: auto; }
-  .header-menu { order: 3; flex-basis: 100%; overflow-x: auto; overflow-y: hidden; }
-  .header-menu :deep(.el-menu) { width: max-content; }
-  .header-menu :deep(.el-menu-item) { height: 42px; line-height: 42px; }
+  /* .header-menu 本身就是 el-menu 那个元素，wrap 要写在它自己身上（写后代选择器不生效） */
+  .header-menu { order: 3; flex-basis: 100%; width: 100%; overflow: visible; border-bottom: none;
+    height: auto; flex-wrap: wrap; }
+  .header-menu :deep(.el-menu-item) { flex: 0 0 auto; }
+  .header-menu :deep(.el-menu-item) { height: 42px; line-height: 42px; padding: 0 13px;
+    font-size: 13px; border-bottom: 2px solid transparent; }
+  .header-menu :deep(.el-menu-item.is-active) { border-bottom-color: #26745c; }
+
+  .header-menu :deep(.el-menu--horizontal) { overflow: visible; }
 }
 
 @media (max-width: 640px) {

@@ -2,6 +2,8 @@ package com.school.lostfound.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.school.lostfound.service.AdminService;
+import com.school.lostfound.service.ClaimService;
+import com.school.lostfound.service.LostLifecycleService;
 import com.school.lostfound.vo.DashboardVO;
 import com.school.lostfound.vo.ExpireWarningVO;
 import com.school.lostfound.vo.Result;
@@ -19,6 +21,8 @@ import java.util.Map;
 public class AdminController {
 
     private final AdminService adminService;
+    private final LostLifecycleService lostLifecycleService;
+    private final ClaimService claimService;
 
     @GetMapping("/users")
     public Result<IPage<UserVO>> listUsers(@RequestParam(required = false) String keyword,
@@ -46,6 +50,41 @@ public class AdminController {
     @GetMapping("/dashboard")
     public Result<DashboardVO> getDashboard() {
         return Result.success(adminService.getDashboard());
+    }
+
+    /** 一键提醒待办：type=CLAIM 提醒物品发布人审认领，type=DISPUTE 提醒点位负责人处理工单 */
+    @PostMapping("/remind-pending")
+    public Result<Integer> remindPending(@RequestParam String type) {
+        int sent = adminService.remindPending(type);
+        return Result.success(sent == 0 ? "当前没有待办，无需提醒" : "已提醒 " + sent + " 人", sent);
+    }
+
+    /** 物品详情的管理员视图：只催办这一件的发布人 */
+    @PostMapping("/items/{itemId}/remind-claims")
+    public Result<Integer> remindItemClaims(@PathVariable Long itemId) {
+        int sent = adminService.remindItemClaims(itemId);
+        return Result.success(sent == 0 ? "该物品没有待审核的申请" : "已提醒发布人审核", sent);
+    }
+
+    /** 手动跑一次认领单兜底对账：物品已下架还挂着的申请，一次清干净 */
+    @PostMapping("/claims/reconcile")
+    public Result<Integer> reconcileClaims() {
+        int n = claimService.reconcileClosedItemApplies();
+        return Result.success(n == 0 ? "没有需要终止的申请" : "已终止 " + n + " 笔并通知本人", n);
+    }
+
+    /** 手动释放超期未取件（默认 30 天）：演示与补跑用 */
+    @PostMapping("/pickups/release-stale")
+    public Result<Integer> releaseStalePickups(@RequestParam(defaultValue = "30") int days) {
+        int n = claimService.releaseStalePickups(days);
+        return Result.success(n == 0 ? "没有超期未取件的申请" : "已释放 " + n + " 笔，物品重新公开", n);
+    }
+
+    /** 手动跑一次丢失件巡检：3 天催办 / 30 天归档 / 取走后 7 天归档，返回处理条数 */
+    @PostMapping("/lost/sweep")
+    public Result<java.util.Map<String, Object>> sweepLost() {
+        java.util.Map<String, Object> r = lostLifecycleService.sweep();
+        return Result.success("巡检完成", r);
     }
 
     @GetMapping("/expire-warnings")

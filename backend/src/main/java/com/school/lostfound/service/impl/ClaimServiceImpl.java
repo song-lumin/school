@@ -215,7 +215,42 @@ public class ClaimServiceImpl implements ClaimService {
             throw new BusinessException(409, "物品当前状态不可审核认领");
         }
 
+        // 代审：审核人不是发布人（系统管理员/点位管理员帮忙审）。
+        // 规矩是先提醒发布人一声，再落通过；代审单不结算认领积分，避免「帮忙审核」变成刷分口子。
+        User reviewer = userMapper.selectById(currentUserId);
+        boolean proxyReview = !item.getFounderId().equals(currentUserId);
+        apply.setReviewedByAdmin(proxyReview ? 1 : 0);
+        if (proxyReview) {
+            String reviewerName = reviewer == null ? "管理员"
+                    : (reviewer.getRealName() != null && !reviewer.getRealName().isBlank()
+                    ? reviewer.getRealName() : reviewer.getUsername());
+            User claimerUser = userMapper.selectById(apply.getClaimerId());
+            String claimerName = claimerUser == null ? "有同学"
+                    : (claimerUser.getRealName() != null && !claimerUser.getRealName().isBlank()
+                    ? claimerUser.getRealName() : claimerUser.getUsername());
+            messageService.push(item.getFounderId(), "管理员代为审核 · 你发布的物品",
+                    "管理员 " + reviewerName + " 正在代你审核「" + item.getTitle() + "」的认领申请（申请人："
+                            + claimerName + "）。代审不影响你的拾获奖励（取件完成仍发 +3），"
+                            + "但这笔认领的「认领 +1」不再发放。如你知道该申请人不对，请尽快联系站点拦截。",
+                    "CLAIM", item.getId(), apply.getId());
+            if (item.getDropPointId() != null) {
+                DropPoint proxyPoint = dropPointMapper.selectById(item.getDropPointId());
+                if (proxyPoint != null && proxyPoint.getAdminId() != null
+                        && !proxyPoint.getAdminId().equals(currentUserId)) {
+                    messageService.push(proxyPoint.getAdminId(), "管理员代为审核 · 需你现场把关",
+                            "管理员 " + reviewerName + " 代发布人通过了「" + item.getTitle() + "」的认领申请（申请人："
+                                    + claimerName + "）。请到站时核对证件与物品特征，确认无误再交付签字。",
+                            "CLAIM", item.getId(), apply.getId());
+                }
+            }
+        }
+
         apply.setApplyStatus(ClaimStatus.APPROVED_WAITING_PICKUP.getCode());
+        // 贵重物品进储物柜：通过这一秒才发取件码，没通过的人拿不到
+        boolean valuable = item.getIsValuable() != null && item.getIsValuable() == 1;
+        if (valuable) {
+            apply.setPickupCode(generatePickupCode());
+        }
         claimApplyMapper.updateById(apply);
 
         // 通知申请人：可以去取件了，附站点位置与现场联系人，避免到站找不到人
@@ -234,6 +269,18 @@ public class ClaimServiceImpl implements ClaimService {
                 content.append("（").append(pointAdmin.getPhone()).append("）");
             }
             content.append("。");
+        }
+        if (valuable) {
+            if (item.getLockerNo() != null && !item.getLockerNo().isBlank()) {
+                content.append("贵重物品存放在储物柜 ").append(item.getLockerNo()).append("，取件码：")
+                        .append(apply.getPickupCode()).append("（仅你本人可见，到柜输入即可开柜，取件后失效）。");
+            } else {
+                content.append("贵重物品存放在站点储物柜，取件码：").append(apply.getPickupCode())
+                        .append("（仅你本人可见，到站后由负责人带你开柜）。");
+            }
+        }
+        if (proxyReview) {
+            content.append("本单由管理员代为审核，取件完成后不再发放认领积分。");
         }
         content.append("到场请带本人证件，与站点当面核对物品后再签字确认，确认取件后才会发放诚信分；")
                 .append("若发现东西不对，直接在「我的认领」点「取消认领」即可，不扣分。");
@@ -372,8 +419,12 @@ public class ClaimServiceImpl implements ClaimService {
             creditService.issueCreditOnce(publisherId, PICKUP_ISSUE_CREDIT, "PICKUP_ISSUE",
                     item.getId(), apply.getId(), "失主取件完成（拾获者）", currentUserId);
         }
-        creditService.issueCreditOnce(apply.getClaimerId(), CLAIMANT_CREDIT, "PICKUP_ISSUE",
-                item.getId(), apply.getId(), "失主取件完成（认领者）", currentUserId);
+        // 代审单只结算拾获方，认领 +1 不发：审核不是发布人做的，这一分不跟着走
+        boolean proxyReviewed = apply.getReviewedByAdmin() != null && apply.getReviewedByAdmin() == 1;
+        if (!proxyReviewed) {
+            creditService.issueCreditOnce(apply.getClaimerId(), CLAIMANT_CREDIT, "PICKUP_ISSUE",
+                    item.getId(), apply.getId(), "失主取件完成（认领者）", currentUserId);
+        }
 
         // 转发人额外奖励1分：转发到寻物启事且最终认领成功
         Long forwarderId = item.getForwarderId();
@@ -398,6 +449,82 @@ public class ClaimServiceImpl implements ClaimService {
                 "CLAIM", item.getId(), apply.getId());
 
         return convertSingle(apply, item);
+    }
+
+    @Override
+    @Transactional
+    public int releaseStalePickups(int days) {
+        java.time.LocalDateTime deadline = java.time.LocalDateTime.now().minusDays(days);
+        List<ClaimApply> stale = claimApplyMapper.selectList(new LambdaQueryWrapper<ClaimApply>()
+                .eq(ClaimApply::getApplyStatus, ClaimStatus.APPROVED_WAITING_PICKUP.getCode())
+                .lt(ClaimApply::getCreatedAt, deadline));
+        int released = 0;
+        for (ClaimApply a : stale) {
+            FoundItem item = foundItemMapper.selectById(a.getItemId());
+            if (item == null || item.getItemStatus() == null) {
+                continue;
+            }
+            // 只释放仍停在「认领中」的：已交付、已丢失、已归档的一律不碰
+            if (item.getItemStatus() != ItemStatus.CLAIMING.getCode()) {
+                continue;
+            }
+            a.setApplyStatus(ClaimStatus.REJECTED.getCode());
+            a.setRejectReason("超过 " + days + " 天未到站取件，本次认领自动作废，物品已重新公开");
+            claimApplyMapper.updateById(a);
+
+            item.setItemStatus(ItemStatus.PUBLIC.getCode());
+            item.setClaimedAt(null);
+            foundItemMapper.updateById(item);
+
+            if (a.getClaimerId() != null) {
+                messageService.push(a.getClaimerId(), "超期未取件 · 本次认领作废",
+                        "「" + item.getTitle() + "」审核通过后超过 " + days + " 天没人到站取件，本次认领已自动作废（不扣诚信分）。"
+                                + "物品已重新公开，需要的话可以重新提交申请。",
+                        "CLAIM", item.getId(), a.getId());
+            }
+            released++;
+        }
+        if (released > 0) {
+        }
+        return released;
+    }
+
+    @Override
+    @Transactional
+    public int reconcileClosedItemApplies() {
+        List<ClaimApply> open = claimApplyMapper.selectList(new LambdaQueryWrapper<ClaimApply>()
+                .in(ClaimApply::getApplyStatus, ClaimStatus.PENDING.getCode(),
+                        ClaimStatus.LOCKED.getCode(), ClaimStatus.APPROVED_WAITING_PICKUP.getCode()));
+        int closed = 0;
+        for (ClaimApply a : open) {
+            FoundItem item = foundItemMapper.selectById(a.getItemId());
+            if (item == null || item.getItemStatus() == null) {
+                continue;
+            }
+            int st = item.getItemStatus();
+            boolean itemClosed = st == ItemStatus.VOIDED.getCode()
+                    || st == ItemStatus.ARCHIVED.getCode()
+                    || st == ItemStatus.EXPIRED.getCode();
+            // 待取件还有一条死路：物品已经不在这条申请的「认领中」状态上（给了别人 / 又判丢）
+            boolean pickupDead = a.getApplyStatus().equals(ClaimStatus.APPROVED_WAITING_PICKUP.getCode())
+                    && st != ItemStatus.CLAIMING.getCode();
+            if (!itemClosed && !pickupDead) {
+                continue;
+            }
+            a.setApplyStatus(ClaimStatus.REJECTED.getCode());
+            a.setRejectReason(itemClosed
+                    ? "物品已下架/归档，本次认领自动终止（不扣诚信分）"
+                    : "物品状态已变化，本次待取件自动终止（不扣诚信分）");
+            claimApplyMapper.updateById(a);
+            if (a.getClaimerId() != null) {
+                messageService.push(a.getClaimerId(), "认领已自动终止 · 物品状态变了",
+                        "「" + item.getTitle() + "」已经下架或转为其他状态，这条申请不会再等下去，已自动终止，不扣诚信分。"
+                                + "如果东西还在，可以重新提交申请。",
+                        "CLAIM", item.getId(), a.getId());
+            }
+            closed++;
+        }
+        return closed;
     }
 
     @Override
@@ -745,6 +872,13 @@ public class ClaimServiceImpl implements ClaimService {
                             item != null ? item.getTitle() : null,
                             item != null ? item.getClaimQuestion() : null,
                             claimerNames.get(apply.getClaimerId()));
+                    if (item != null) {
+                        vo.setItemStatus(item.getItemStatus());
+                        vo.setItemLostAt(item.getLostAt());
+                        vo.setItemLostRecoveredAt(item.getLostRecoveredAt());
+                        vo.setIsValuable(item.getIsValuable());
+                        vo.setLockerNo(item.getLockerNo());
+                    }
                     if (item != null && item.getDropPointId() != null) {
                         DropPoint point = pointMap.get(item.getDropPointId());
                         if (point != null) {
@@ -770,6 +904,13 @@ public class ClaimServiceImpl implements ClaimService {
                 item != null ? item.getTitle() : null,
                 item != null ? item.getClaimQuestion() : null,
                 claimer != null ? claimer.getRealName() : null);
+        if (item != null) {
+            vo.setItemStatus(item.getItemStatus());
+            vo.setItemLostAt(item.getLostAt());
+            vo.setItemLostRecoveredAt(item.getLostRecoveredAt());
+            vo.setIsValuable(item.getIsValuable());
+            vo.setLockerNo(item.getLockerNo());
+        }
         if (item != null && item.getDropPointId() != null) {
             DropPoint point = dropPointMapper.selectById(item.getDropPointId());
             if (point != null) {
@@ -786,6 +927,11 @@ public class ClaimServiceImpl implements ClaimService {
             }
         }
         return vo;
+    }
+
+    /** 6 位取件码：只发一次，避免可猜 */
+    private String generatePickupCode() {
+        return String.format("%06d", java.util.concurrent.ThreadLocalRandom.current().nextInt(1_000_000));
     }
 
     private ClaimApply getApplyOrThrow(Long id) {

@@ -19,6 +19,9 @@ public interface LostNoticeService {
 
     LostNoticeVO close(Long id, Long currentUserId);
 
+    /** 发布者修改启事；若原为已下架，修改即重新提交，回到公开列表 */
+    LostNoticeVO update(Long id, LostNoticeRequest request, Long currentUserId);
+
     void deleteByAdmin(Long id);
 
     ClaimApplyVO forward(Long id, ForwardClaimRequest request, Long currentUserId);

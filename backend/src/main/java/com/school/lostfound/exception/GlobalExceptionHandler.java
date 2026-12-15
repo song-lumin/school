@@ -2,7 +2,9 @@ package com.school.lostfound.exception;
 
 import com.school.lostfound.vo.Result;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.AuthenticationException;
@@ -12,6 +14,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.stream.Collectors;
 
@@ -69,6 +72,30 @@ public class GlobalExceptionHandler {
     public Result<?> handleIllegalArgumentException(IllegalArgumentException e) {
         log.error("非法参数: {}", e.getMessage());
         return Result.badRequest(e.getMessage());
+    }
+
+    /** 请求体格式不对（最常见是日期写成 2026-12-01 10:00:00）：给 400，别把解析异常抛成 500 */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result<?> handleUnreadable(HttpMessageNotReadableException e) {
+        log.warn("请求体解析失败: {}", e.getMessage());
+        return Result.badRequest("请求内容格式不正确，请检查日期和数字格式");
+    }
+
+    /** 长度越界（比如标题超过 200 字）：数据库会抛 DataIntegrityViolation，这里转成人话 */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result<?> handleDataIntegrity(DataIntegrityViolationException e) {
+        log.warn("数据越界: {}", e.getMostSpecificCause().getMessage());
+        return Result.badRequest("提交的内容超出长度限制，请精简后再试");
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    public Result<?> handleNoResource(NoResourceFoundException e) {
+        // 接口路径写错时直接给 404，不必打整条堆栈
+        log.debug("资源不存在: {}", e.getResourcePath());
+        return Result.error(404, "接口不存在: " + e.getResourcePath());
     }
 
     @ExceptionHandler(Exception.class)

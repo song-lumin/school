@@ -161,7 +161,8 @@
               :src="img"
               :preview-src-list="current.evidenceImages"
               fit="cover"
-              style="width: 80px; height: 80px; margin-right: 8px"
+              style="width: 80px; height: 80px; margin-right: 8px; cursor: zoom-in"
+              preview-teleported
             />
           </template>
           <span v-else>无</span>

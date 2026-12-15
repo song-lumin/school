@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.school.lostfound.entity.ClaimApply;
 import com.school.lostfound.entity.CreditLog;
+import com.school.lostfound.entity.Dispute;
+import com.school.lostfound.entity.DropPoint;
 import com.school.lostfound.entity.FoundItem;
 import com.school.lostfound.entity.User;
 import com.school.lostfound.enums.ClaimStatus;
@@ -13,10 +15,13 @@ import com.school.lostfound.enums.UserRole;
 import com.school.lostfound.exception.BusinessException;
 import com.school.lostfound.mapper.ClaimApplyMapper;
 import com.school.lostfound.mapper.CreditLogMapper;
+import com.school.lostfound.mapper.DisputeMapper;
+import com.school.lostfound.mapper.DropPointMapper;
 import com.school.lostfound.mapper.FoundItemMapper;
 import com.school.lostfound.mapper.UserMapper;
 import com.school.lostfound.service.AdminService;
 import com.school.lostfound.service.CreditService;
+import com.school.lostfound.service.MessageService;
 import com.school.lostfound.vo.DashboardVO;
 import com.school.lostfound.vo.ExpireWarningVO;
 import com.school.lostfound.vo.UserVO;
@@ -31,6 +36,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Service
@@ -42,6 +48,9 @@ public class AdminServiceImpl implements AdminService {
     private final ClaimApplyMapper claimApplyMapper;
     private final CreditLogMapper creditLogMapper;
     private final CreditService creditService;
+    private final DisputeMapper disputeMapper;
+    private final DropPointMapper dropPointMapper;
+    private final MessageService messageService;
 
     @Override
     public IPage<UserVO> listUsers(String keyword, String role, Integer status, int page, int size) {
@@ -124,6 +133,12 @@ public class AdminServiceImpl implements AdminService {
         dashboard.setSuccessClaims(claimApplyMapper.selectCount(
                 new LambdaQueryWrapper<ClaimApply>().eq(ClaimApply::getApplyStatus, ClaimStatus.COMPLETED.getCode())));
 
+        // 待办口径：还没有人处理认领（待审核），以及工单还没出结论（未处理 + 处理中）
+        dashboard.setPendingClaims(claimApplyMapper.selectCount(
+                new LambdaQueryWrapper<ClaimApply>().eq(ClaimApply::getApplyStatus, ClaimStatus.PENDING.getCode())));
+        dashboard.setPendingDisputes(disputeMapper.selectCount(
+                new LambdaQueryWrapper<Dispute>().in(Dispute::getStatus, 0, 3)));
+
         List<FoundItem> items = foundItemMapper.selectList(
                 new LambdaQueryWrapper<FoundItem>().select(FoundItem::getCategory));
         Map<String, Long> itemsByCategory = items.stream()
@@ -142,6 +157,115 @@ public class AdminServiceImpl implements AdminService {
         dashboard.setClaimsByDay(claimsByDay);
 
         return dashboard;
+    }
+
+    @Override
+    public int remindItemClaims(Long itemId) {
+        FoundItem item = foundItemMapper.selectById(itemId);
+        if (item == null) {
+            throw new BusinessException(404, "物品不存在");
+        }
+        List<ClaimApply> pending = claimApplyMapper.selectList(new LambdaQueryWrapper<ClaimApply>()
+                .eq(ClaimApply::getItemId, itemId)
+                .eq(ClaimApply::getApplyStatus, ClaimStatus.PENDING.getCode()));
+        if (pending.isEmpty()) {
+            return 0;
+        }
+        Long founderId = item.getActualFounderId() != null ? item.getActualFounderId() : item.getFounderId();
+        if (founderId == null) {
+            return 0;
+        }
+        messageService.push(founderId,
+                "有 " + pending.size() + " 条认领申请待你审核",
+                "物品《" + item.getTitle() + "》有人申请认领。请到「我的认领」同意或驳回；"
+                        + "逾期不处理，管理员会代为审核，代审单取件后不再发认领积分。",
+                "CLAIM_REMIND", itemId, pending.get(0).getId());
+        return 1;
+    }
+
+    @Override
+    @Transactional
+    public int remindPending(String type) {
+        if ("CLAIM".equalsIgnoreCase(type)) {
+            List<ClaimApply> pending = claimApplyMapper.selectList(new LambdaQueryWrapper<ClaimApply>()
+                    .eq(ClaimApply::getApplyStatus, ClaimStatus.PENDING.getCode()));
+            if (pending.isEmpty()) {
+                return 0;
+            }
+            List<FoundItem> items = foundItemMapper.selectBatchIds(
+                    pending.stream().map(ClaimApply::getItemId).filter(Objects::nonNull).distinct().toList());
+            Map<Long, FoundItem> itemById = items.stream()
+                    .collect(Collectors.toMap(FoundItem::getId, i -> i));
+            Map<Long, List<ClaimApply>> byFounder = pending.stream()
+                    .filter(a -> itemById.containsKey(a.getItemId()))
+                    .collect(Collectors.groupingBy(a -> itemById.get(a.getItemId()).getFounderId()));
+
+            int sent = 0;
+            for (Map.Entry<Long, List<ClaimApply>> e : byFounder.entrySet()) {
+                List<ClaimApply> list = e.getValue();
+                List<String> titles = list.stream()
+                        .map(a -> "《" + itemById.get(a.getItemId()).getTitle() + "》")
+                        .distinct().limit(3).toList();
+                String titleText = String.join("、", titles) + (list.stream()
+                        .map(a -> a.getItemId()).distinct().count() > 3 ? " 等" : "");
+                messageService.push(e.getKey(),
+                        "有 " + list.size() + " 条认领申请待你审核",
+                        "物品" + titleText + " 有人申请认领。请到「我的认领」同意或驳回；超时不处理，失主一直拿不到东西。",
+                        "CLAIM_REMIND", list.get(0).getItemId(), list.get(0).getId());
+                sent++;
+            }
+            return sent;
+        }
+
+        if ("DISPUTE".equalsIgnoreCase(type)) {
+            List<Dispute> pending = disputeMapper.selectList(new LambdaQueryWrapper<Dispute>()
+                    .in(Dispute::getStatus, 0, 3));
+            if (pending.isEmpty()) {
+                return 0;
+            }
+            List<Long> itemIds = pending.stream().map(Dispute::getItemId)
+                    .filter(Objects::nonNull).distinct().toList();
+            if (itemIds.isEmpty()) {
+                return 0;
+            }
+            Map<Long, FoundItem> itemById = foundItemMapper.selectBatchIds(itemIds).stream()
+                    .collect(Collectors.toMap(FoundItem::getId, i -> i));
+            Map<Long, List<Dispute>> byPoint = pending.stream()
+                    .filter(d -> d.getItemId() != null && itemById.containsKey(d.getItemId())
+                            && itemById.get(d.getItemId()).getDropPointId() != null)
+                    .collect(Collectors.groupingBy(d -> itemById.get(d.getItemId()).getDropPointId()));
+
+            // 同一个负责人可能管多个站点，合并成一条，避免一次点提醒收到五六条重复消息
+            Map<Long, List<String>> byAdmin = new java.util.LinkedHashMap<>();
+            Map<Long, Integer> countByAdmin = new java.util.LinkedHashMap<>();
+            Map<Long, Long> firstItemByAdmin = new java.util.LinkedHashMap<>();
+            for (Map.Entry<Long, List<Dispute>> e : byPoint.entrySet()) {
+                DropPoint point = dropPointMapper.selectById(e.getKey());
+                if (point == null || point.getAdminId() == null) {
+                    continue;
+                }
+                List<Dispute> list = e.getValue();
+                byAdmin.computeIfAbsent(point.getAdminId(), k -> new java.util.ArrayList<>())
+                        .add("站点「" + point.getName() + "」" + list.size() + " 条（"
+                                + list.stream().map(d -> "#" + d.getId()).limit(3)
+                                .collect(Collectors.joining("、")) + "）");
+                countByAdmin.merge(point.getAdminId(), list.size(), Integer::sum);
+                firstItemByAdmin.putIfAbsent(point.getAdminId(), list.get(0).getItemId());
+            }
+
+            int sent = 0;
+            for (Map.Entry<Long, List<String>> e : byAdmin.entrySet()) {
+                messageService.push(e.getKey(),
+                        "有 " + countByAdmin.get(e.getKey()) + " 条工单等你现场核验",
+                        String.join("；", e.getValue())
+                        + "。请到「点位工作台 · 纠纷核验」回填现场核验并给出结论。",
+                        "DISPUTE_REMIND", firstItemByAdmin.get(e.getKey()), null);
+                sent++;
+            }
+            return sent;
+        }
+
+        throw new BusinessException(400, "无法识别的提醒类型");
     }
 
     @Override

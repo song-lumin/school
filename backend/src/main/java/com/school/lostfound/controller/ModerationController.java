@@ -86,6 +86,10 @@ public class ModerationController {
         }
         LostNotice notice = lostNoticeMapper.selectById(id);
         if (notice == null) throw new BusinessException(404, "启事不存在");
+        // 只处理公开列表里的启事；已下架的无需重复处理
+        if (notice.getStatus() == null || notice.getStatus() != 0) {
+            throw new BusinessException(409, "这条启事已不在公开列表，无需下架");
+        }
         notice.setStatus(3);
         notice.setTakedownReason("管理员下架：" + reason);
         notice.setTakedownAt(LocalDateTime.now());
