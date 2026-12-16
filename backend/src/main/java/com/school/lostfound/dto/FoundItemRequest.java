@@ -8,13 +8,17 @@ import lombok.Data;
 import java.time.LocalDateTime;
 import java.util.List;
 
+/**
+ * 拾获者发布只交「他才知道的信息」：照片、一句话、在哪捡的、什么时候、放到哪个点位。
+ * 分类可留空（默认「其他」）；防伪问题、答案、贵重与柜号、实际拾获者
+ * 全部由点位管理员在入库核验时补，见 ItemIntakeRequest。
+ */
 @Data
 public class FoundItemRequest {
     @NotBlank(message = "物品标题不能为空")
     @Size(max = 200, message = "物品标题最多 200 字")
     private String title;
 
-    @NotBlank(message = "物品类别不能为空")
     @Size(max = 50, message = "物品类别最多 50 字")
     private String category;
 
@@ -40,21 +44,5 @@ public class FoundItemRequest {
 
     private List<String> images;
 
-    @NotBlank(message = "防伪问题不能为空")
-    @Size(max = 500, message = "防伪问题最多 500 字")
-    private String claimQuestion;
-
-    @Size(max = 5000, message = "参考答案最多 5000 字")
-    private String referenceAnswer;
-
     private Integer perishable;
-
-    /** 1=贵重物品（进储物柜保管） */
-    private Integer isValuable;
-
-    /** 储物柜编号（贵重物品填写，≤20 字） */
-    @Size(max = 20, message = "储物柜编号最多 20 字")
-    private String lockerNo;
-
-    private Long actualFounderId;
 }

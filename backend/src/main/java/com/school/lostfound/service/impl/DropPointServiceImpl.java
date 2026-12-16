@@ -3,6 +3,8 @@ package com.school.lostfound.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.school.lostfound.dto.CheckRequest;
 import com.school.lostfound.dto.DropPointRequest;
+import com.school.lostfound.dto.ItemIntakeRequest;
+import com.school.lostfound.dto.ItemQuestionRequest;
 import com.school.lostfound.entity.ClaimApply;
 import com.school.lostfound.entity.Dispute;
 import com.school.lostfound.entity.DropPoint;
@@ -832,6 +834,159 @@ public class DropPointServiceImpl implements DropPointService {
             if (sc != null) vo.setPickupTime(sc.getPickupTime());
             return vo;
         }).collect(Collectors.toList());
+    }
+
+    @Override
+    @Transactional
+    public void intakeItem(Long dropPointId, Long itemId, ItemIntakeRequest request, Long operatorId) {
+        DropPoint dropPoint = getDropPointOrThrow(dropPointId);
+        assertPointOperator(dropPointId, operatorId);
+
+        FoundItem item = foundItemMapper.selectById(itemId);
+        if (item == null) {
+            throw new BusinessException(404, "物品不存在");
+        }
+        if (!dropPointId.equals(item.getDropPointId())) {
+            throw new BusinessException(400, "物品不属于该站点");
+        }
+        if (!item.getItemStatus().equals(ItemStatus.PENDING_PLACEMENT.getCode())) {
+            throw new BusinessException(409, "只有待入库的物品可以做入库核验");
+        }
+
+        // 出题是这一环的核心：没有问题和答案，谁都能凭一句「这是我的」来领，
+        // 所以宁可卡住，也不允许「先公开、题目以后再补」。
+        String question = request.getClaimQuestion() == null ? "" : request.getClaimQuestion().trim();
+        String answer = request.getReferenceAnswer() == null ? "" : request.getReferenceAnswer().trim();
+        if (question.isEmpty() || answer.isEmpty()) {
+            throw new BusinessException(400, "请先填好防伪问题和答案，再入库公开");
+        }
+
+        boolean valuable = request.getIsValuable() != null && request.getIsValuable() == 1;
+        String lockerNo = request.getLockerNo() == null ? null : request.getLockerNo().trim();
+        if (valuable && (lockerNo == null || lockerNo.isEmpty())) {
+            throw new BusinessException(400, "贵重物品要登记储物柜编号，认领通过后凭码开柜");
+        }
+
+        Long actualFounderId = request.getActualFounderId();
+        if (actualFounderId != null && !actualFounderId.equals(item.getFounderId())) {
+            if (userMapper.selectById(actualFounderId) == null) {
+                throw new BusinessException(404, "实际拾获者不存在");
+            }
+        } else {
+            actualFounderId = null;
+        }
+
+        // 每周 3 条公开额度：真正进公开池的时刻是入库，所以额度在这里校验
+        Long rewardOwner = actualFounderId != null ? actualFounderId : item.getFounderId();
+        checkPublicQuota(rewardOwner);
+
+        String category = request.getCategory() == null ? null : request.getCategory().trim();
+        if (category != null && !category.isEmpty()) {
+            item.setCategory(category);
+        }
+        item.setClaimQuestion(question);
+        item.setReferenceAnswer(answer);
+        item.setIsValuable(valuable ? 1 : 0);
+        item.setLockerNo(valuable ? lockerNo : null);
+        if (actualFounderId != null) {
+            item.setActualFounderId(actualFounderId);
+        }
+        if (request.getPerishable() != null) {
+            item.setPerishable(request.getPerishable());
+        }
+        item.setItemStatus(ItemStatus.PUBLIC.getCode());
+        foundItemMapper.updateById(item);
+
+        // hand_in_log: 1(已送到) → 2(已入库核对)。入库即完成核对，不必再单独跑一遍巡检
+        LambdaQueryWrapper<HandInLog> logWrapper = new LambdaQueryWrapper<>();
+        logWrapper.eq(HandInLog::getItemId, item.getId());
+        HandInLog handInLog = handInLogMapper.selectOne(logWrapper);
+        if (handInLog == null) {
+            handInLog = new HandInLog();
+            handInLog.setItemId(item.getId());
+            handInLog.setDropPointId(dropPointId);
+            handInLog.setHandedInAt(LocalDateTime.now());
+        }
+        handInLog.setHandInStatus(2);
+        handInLog.setCheckedAt(LocalDateTime.now());
+        handInLog.setCheckedBy(operatorId);
+        handInLog.setCheckNote("入库核验通过");
+        handInLog.setCreditIssued(1);
+        handInLog.setCreditIssuedAt(LocalDateTime.now());
+        if (handInLog.getId() == null) {
+            handInLogMapper.insert(handInLog);
+        } else {
+            handInLogMapper.updateById(handInLog);
+        }
+
+        // 发布奖励 +1：与旧「巡检通过」同一口径，只是时点前移到入库核对
+        creditService.issueCreditOnce(rewardOwner, CHECK_ISSUE_CREDIT, "CHECK_ISSUE",
+                item.getId(), null, "物品入库核验通过" + (valuable ? "（贵重物品已入柜）" : ""), operatorId);
+
+        if (!rewardOwner.equals(operatorId)) {
+            messageService.push(rewardOwner, "招领已入库公开",
+                    "你送来的「" + item.getTitle() + "」已在「" + dropPoint.getName()
+                            + "」完成入库核验，现在对失主公开了。发布奖励 +1 已到账，失主取件后还有 +3 拾获奖励。",
+                    "INTAKE", item.getId(), null);
+        }
+        log.info("入库核验：itemId={}, pointId={}, valuable={}, operator={}",
+                itemId, dropPointId, valuable, operatorId);
+    }
+
+    @Override
+    @Transactional
+    public void updateQuestion(Long dropPointId, Long itemId, ItemQuestionRequest request, Long operatorId) {
+        getDropPointOrThrow(dropPointId);
+        assertPointOperator(dropPointId, operatorId);
+
+        FoundItem item = foundItemMapper.selectById(itemId);
+        if (item == null) {
+            throw new BusinessException(404, "物品不存在");
+        }
+        if (!dropPointId.equals(item.getDropPointId())) {
+            throw new BusinessException(400, "物品不属于该站点");
+        }
+        // 只有「在站公开」才谈得上改题：待入库(6) 走入库核验，认领中(2) 已经有人答完题在等取件
+        if (!item.getItemStatus().equals(ItemStatus.PUBLIC.getCode())) {
+            throw new BusinessException(409, "只有在站公开的招领可以改题；已有人通过审核的等这单取件结束");
+        }
+
+        String question = request.getClaimQuestion() == null ? "" : request.getClaimQuestion().trim();
+        String answer = request.getReferenceAnswer() == null ? "" : request.getReferenceAnswer().trim();
+        if (question.isEmpty() || answer.isEmpty()) {
+            throw new BusinessException(400, "防伪问题和参考答案都要填，缺一个失主就没法自证");
+        }
+
+        // 换题前先看有没有人正在答旧题：有的话改题等于偷偷换考题，
+        // 已提交的答案也失去比对基准，还会让先答的人吃暗亏。
+        Long pending = claimApplyMapper.selectCount(new LambdaQueryWrapper<ClaimApply>()
+                .eq(ClaimApply::getItemId, itemId)
+                .eq(ClaimApply::getApplyStatus, ClaimStatus.PENDING.getCode()));
+        if (pending != null && pending > 0) {
+            throw new BusinessException(409, "这件还有 " + pending + " 条待审申请，先审完再改题");
+        }
+
+        item.setClaimQuestion(question);
+        item.setReferenceAnswer(answer);
+        foundItemMapper.updateById(item);
+        log.info("改题：itemId={}, pointId={}, operator={}", itemId, dropPointId, operatorId);
+    }
+
+    /** 每周最多公开 3 条：统计真正进过公开池的物品（含作废，防「入库→作废→再发」绕额度） */
+    private void checkPublicQuota(Long founderId) {
+        long publishedThisWeek = foundItemMapper.selectCount(new LambdaQueryWrapper<FoundItem>()
+                .eq(FoundItem::getFounderId, founderId)
+                .in(FoundItem::getItemStatus,
+                        ItemStatus.PUBLIC.getCode(),
+                        ItemStatus.CLAIMING.getCode(),
+                        ItemStatus.PICKED_UP.getCode(),
+                        ItemStatus.RETURNING.getCode(),
+                        ItemStatus.EXPIRED.getCode(),
+                        ItemStatus.VOIDED.getCode())
+                .ge(FoundItem::getPublishedAt, LocalDateTime.now().minus(7, java.time.temporal.ChronoUnit.DAYS)));
+        if (publishedThisWeek >= 3) {
+            throw new BusinessException(429, "该拾获者本周已公开 3 条招领，额度已满，下周再入库");
+        }
     }
 
     private void validateAdmin(Long adminId) {

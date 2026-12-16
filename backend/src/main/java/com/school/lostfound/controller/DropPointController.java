@@ -2,6 +2,8 @@ package com.school.lostfound.controller;
 
 import com.school.lostfound.dto.CheckRequest;
 import com.school.lostfound.dto.DropPointRequest;
+import com.school.lostfound.dto.ItemIntakeRequest;
+import com.school.lostfound.dto.ItemQuestionRequest;
 import com.school.lostfound.dto.SiteLiabilityRequest;
 import com.school.lostfound.entity.FoundItem;
 import com.school.lostfound.service.DropPointService;
@@ -76,6 +78,29 @@ public class DropPointController {
         Long userId = (Long) authentication.getPrincipal();
         dropPointService.checkItem(id, request, userId);
         return Result.success("巡检完成，已发放积分", null);
+    }
+
+    @PutMapping("/{id}/items/{itemId}/intake")
+    @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
+    public Result<Void> intakeItem(@PathVariable Long id,
+                                   @PathVariable Long itemId,
+                                   @Valid @RequestBody ItemIntakeRequest request,
+                                   Authentication authentication) {
+        Long userId = (Long) authentication.getPrincipal();
+        dropPointService.intakeItem(id, itemId, request, userId);
+        return Result.success("已入库公开，失主现在能看到这件招领了", null);
+    }
+
+    /** 改题：在站公开的招领重新拟定防伪问题与答案（点位负责人或系统管理员） */
+    @PutMapping("/{id}/items/{itemId}/question")
+    @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
+    public Result<Void> updateQuestion(@PathVariable Long id,
+                                       @PathVariable Long itemId,
+                                       @Valid @RequestBody ItemQuestionRequest request,
+                                       Authentication authentication) {
+        Long userId = (Long) authentication.getPrincipal();
+        dropPointService.updateQuestion(id, itemId, request, userId);
+        return Result.success("防伪问题已更新，之后提交的认领按新题核对", null);
     }
 
     @PutMapping("/{id}/items/{itemId}/return-in")

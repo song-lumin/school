@@ -51,11 +51,40 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: redis123456
+      # 置信度 AI 判读：默认用宿主机上已安装的 Ollama（D:\Ollama\ollama.exe，自带 qwen2.5:3b-instruct）。
+      # 宿主机 Ollama 需监听 0.0.0.0:11434（setx OLLAMA_HOST 0.0.0.0:11434 后重启 Ollama）。
+      # 想换免费云 API：provider=openai + 填 base-url / model / api-key，代码不用动
+      AI_CONFIDENCE_ENABLED: "true"
+      AI_CONFIDENCE_PROVIDER: "${AI_CONFIDENCE_PROVIDER:-ollama}"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11434}"
+      OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen2.5:3b-instruct}"
+      AI_CONFIDENCE_API_KEY: "${AI_CONFIDENCE_API_KEY:-}"
+      # 首次请求要把模型读进内存（实测 13 秒），之后每次 3-5 秒；给 25 秒避免误降级
+      AI_CONFIDENCE_TIMEOUT_MS: "${AI_CONFIDENCE_TIMEOUT_MS:-25000}"
+      AI_CONFIDENCE_DOUBLE_CHECK: "${AI_CONFIDENCE_DOUBLE_CHECK:-false}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - mysql
       - redis
     volumes:
       - uploads-data:/root/school-lost-found/uploads
+    networks:
+      - school-network
+
+  # 本地小模型：只给置信度判读用，不对外网开放。
+  # 用 profile 挂起来：docker compose up -d 不会去拉它；要启用时执行
+  #   docker compose --profile ollama up -d ollama
+  # 模型本身也要拉一次：docker exec school-ollama ollama pull qwen2.5:3b
+  ollama:
+    image: ollama/ollama:latest
+    container_name: school-ollama
+    restart: always
+    profiles: ["ollama"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
     networks:
       - school-network
 
@@ -76,6 +105,7 @@ volumes:
   mysql-data:
   redis-data:
   uploads-data:
+  ollama-data:
 
 networks:
   school-network:

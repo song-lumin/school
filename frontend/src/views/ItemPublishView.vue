@@ -3,7 +3,7 @@
     <div class="publish-hero">
       <p class="hero-kicker">拾到物品 · 交给我们守护</p>
       <h1>发布招领</h1>
-      <p class="hero-desc">填写清楚物品信息，失主就能更快找到它。发布后请将物品送到所选投放点。</p>
+      <p class="hero-desc">你只管填「捡到了什么」。送到点位后，防伪问题和审核都由点位负责。</p>
     </div>
 
     <el-form
@@ -15,23 +15,13 @@
     >
       <section class="form-section">
         <h2 class="section-title">物品信息</h2>
-        <el-form-item label="物品标题" prop="title">
-          <el-input v-model="form.title" placeholder="例如：黑色钱包一个" maxlength="100" show-word-limit />
+        <el-form-item label="一句话说明" prop="title">
+          <el-input v-model="form.title" placeholder="例如：黑色雨伞一把，伞柄有磨损" maxlength="100" show-word-limit />
         </el-form-item>
-        <el-form-item label="物品分类" prop="category">
-          <el-select v-model="form.category" placeholder="请选择分类" style="width: 100%">
+        <el-form-item label="物品分类（选填）" prop="category">
+          <el-select v-model="form.category" placeholder="不选就归入「其他」" clearable style="width: 100%">
             <el-option v-for="c in ITEM_CATEGORIES" :key="c" :label="c" :value="c" />
           </el-select>
-        </el-form-item>
-        <el-form-item label="物品描述">
-          <el-input
-            v-model="form.description"
-            type="textarea"
-            :rows="3"
-            placeholder="颜色、品牌、外观特征等（注意不要写出防伪细节）"
-            maxlength="500"
-            show-word-limit
-          />
         </el-form-item>
         <div class="form-row">
           <el-form-item label="拾取地点" prop="foundLocation" class="row-item">
@@ -79,17 +69,6 @@
             拾取时间允许模糊：只选「哪天」或「上午／下午／傍晚／晚上」即可，不必精确到分秒。失主核对时看的是物品特征，不是精确时分。
           </div>
         </el-form-item>
-        <el-form-item label="投放点" prop="dropPointId">
-          <el-select v-model="form.dropPointId" placeholder="你把物品放到哪个站点" style="width: 100%">
-            <el-option
-              v-for="dp in dropPoints"
-              :key="dp.id"
-              :label="`${dp.name}（${dp.location}）`"
-              :value="dp.id"
-            />
-          </el-select>
-          <div class="field-tip standalone">发布后先进入「待投放」，物品送达该投放点、站点核对在架后招领才公开，失主到站点认领。</div>
-        </el-form-item>
         <el-form-item label="物品图片" prop="images">
           <div class="upload-area">
             <el-upload
@@ -109,58 +88,27 @@
         </el-form-item>
         <el-form-item label="易腐品">
           <el-switch v-model="form.perishable" :active-value="1" :inactive-value="0" />
-          <span class="field-tip">易腐品会提示尽快投放</span>
-        </el-form-item>
-        <el-form-item label="贵重物品">
-          <el-switch v-model="form.isValuable" :active-value="1" :inactive-value="0" />
-          <span class="field-tip">手机、证件、钱包等：实物放进站点储物柜，认领通过后只把取件码发给本人</span>
-          <div v-if="form.isValuable === 1" class="locker-row">
-            <el-input v-model="form.lockerNo" placeholder="储物柜编号，如 A-03" maxlength="20" style="width: 220px" />
-            <span class="field-tip">站点现场柜号，填错失主开不了柜；不确定可留空，到站由负责人开柜</span>
-          </div>
+          <span class="field-tip">饮料、食品等，会提示尽快送到点位</span>
         </el-form-item>
       </section>
 
       <section class="form-section">
-        <h2 class="section-title">核验与发布</h2>
-        <el-form-item label="防伪问题" prop="claimQuestion">
-          <el-input
-            v-model="form.claimQuestion"
-            type="textarea"
-            :rows="2"
-            placeholder="例如：钱包里有什么卡？失主需答对才能认领"
-            maxlength="200"
-            show-word-limit
-          />
-        </el-form-item>
-        <el-form-item label="参考答案（选填，仅本人可见）">
-          <el-input
-            v-model="form.referenceAnswer"
-            type="textarea"
-            :rows="2"
-            placeholder="写下你心中的正确答案作为本人备注，用于系统智能比对失主回答的置信度；失主看不到此字段，也不用于自动判题"
-            maxlength="300"
-            show-word-limit
-          />
-          <div class="field-tip standalone">开放性问题不设标准答案，参考答案只作为发布人备注；失主回答后系统会综合答案相似度、用户信用分、历史记录自动算 0-100 置信度分，按分数排序供你人工审核。</div>
-        </el-form-item>
-        <el-form-item label="代发">
-          <el-switch v-model="isProxy" />
-          <template v-if="isProxy">
-            <el-input-number
-              v-model="form.actualFounderId"
-              :min="1"
-              placeholder="实际拾得人用户ID"
-              controls-position="right"
-              style="margin-left: 12px; width: 200px"
+        <h2 class="section-title">送到哪个点位</h2>
+        <el-form-item label="投放点" prop="dropPointId">
+          <el-select v-model="form.dropPointId" placeholder="顺路放到哪个站点" style="width: 100%">
+            <el-option
+              v-for="dp in dropPoints"
+              :key="dp.id"
+              :label="`${dp.name}（${dp.location}）`"
+              :value="dp.id"
             />
-            <span class="field-tip">积分发给代发人（当前账号）</span>
-          </template>
+          </el-select>
+          <div class="field-tip standalone">走到点位交给负责人（或放进投放箱）就算完成，不用再填别的。</div>
         </el-form-item>
         <div class="submit-bar">
-          <el-button type="primary" size="large" :loading="submitting" @click="handleSubmit">发布招领</el-button>
+          <el-button type="primary" size="large" :loading="submitting" @click="handleSubmit">发布并送去点位</el-button>
           <el-button size="large" @click="$router.back()">取消</el-button>
-          <p class="submit-note">发布成功后先进入「待投放」，站点核对在架后才公开，请尽快把物品送到所选投放点。</p>
+          <p class="submit-note">提交后是「待入库」，点位核对在架、出好防伪问题才公开；入库后你得 +1 分。</p>
         </div>
       </section>
     </el-form>
@@ -180,7 +128,6 @@ import { FOUND_TIME_PRECISION_OPTIONS, PRECISION_PLACEHOLDER_HOUR } from '@/util
 const router = useRouter()
 const formRef = ref<FormInstance>()
 const submitting = ref(false)
-const isProxy = ref(false)
 const dropPoints = ref<DropPoint[]>([])
 
 onMounted(async () => {
@@ -195,7 +142,6 @@ onMounted(async () => {
 const form = reactive({
   title: '',
   category: '',
-  description: '',
   foundLocation: '',
   dropPointId: undefined as number | undefined,
   foundTimeDate: '',
@@ -203,12 +149,7 @@ const form = reactive({
   foundTimeClock: '',
   foundTimeText: '',
   images: [] as UploadUserFile[],
-  perishable: 0,
-  isValuable: 0,
-  lockerNo: '',
-  claimQuestion: '',
-  referenceAnswer: '',
-  actualFounderId: undefined as number | undefined
+  perishable: 0
 })
 
 /** 不允许选未来日期：还没捡到的东西不能发布 */
@@ -227,8 +168,7 @@ const handlePrecisionChange = () => {
 }
 
 const rules: FormRules = {
-  title: [{ required: true, message: '请输入物品标题', trigger: 'blur' }],
-  category: [{ required: true, message: '请选择物品分类', trigger: 'change' }],
+  title: [{ required: true, message: '请输入一句话说明', trigger: 'blur' }],
   foundLocation: [{ required: true, message: '请输入拾取地点', trigger: 'blur' }],
   dropPointId: [{ required: true, message: '请选择投放点', trigger: 'change' }],
   foundTimeDate: [{ required: true, message: '请选择拾取日期', trigger: 'change' }],
@@ -251,7 +191,7 @@ const rules: FormRules = {
       trigger: 'change'
     }
   ],
-  claimQuestion: [{ required: true, message: '请输入防伪问题', trigger: 'blur' }]
+  // 防伪问题/参考答案由点位入库时填，拾获者这里不再出现
 }
 
 const handleExceed = () => {
@@ -305,22 +245,16 @@ const handleSubmit = async () => {
     const images = await uploadImages()
     await foundItemApi.publish({
       title: form.title,
-      category: form.category,
-      description: form.description || undefined,
+      category: form.category || undefined,
       foundLocation: form.foundLocation,
       dropPointId: form.dropPointId!,
       foundTime: buildFoundTime(),
       foundTimePrecision: form.foundTimePrecision,
       foundTimeText: form.foundTimeText || undefined,
       images: images.length > 0 ? images : undefined,
-      claimQuestion: form.claimQuestion,
-      referenceAnswer: form.referenceAnswer || undefined,
-      perishable: form.perishable,
-      isValuable: form.isValuable,
-      lockerNo: form.isValuable === 1 ? form.lockerNo || undefined : undefined,
-      actualFounderId: isProxy.value ? form.actualFounderId : undefined
+      perishable: form.perishable
     })
-    ElMessage.success('发布成功，招领已公开，请尽快将物品送到投放点')
+    ElMessage.success('已发布，请把东西送到点位；点位入库核验后招领才会公开')
     router.push('/items')
   } catch (error) {
     console.error('发布失败:', error)

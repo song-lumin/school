@@ -25,6 +25,7 @@ import com.school.lostfound.mapper.DisputeMapper;
 import com.school.lostfound.mapper.UserMapper;
 import com.school.lostfound.service.FoundItemService;
 import com.school.lostfound.service.ImageFingerprintService;
+import com.school.lostfound.service.MessageService;
 import com.school.lostfound.service.RiskControlService;
 import com.school.lostfound.vo.FoundItemVO;
 import lombok.RequiredArgsConstructor;
@@ -60,11 +61,12 @@ public class FoundItemServiceImpl implements FoundItemService {
     private final ReportLogMapper reportLogMapper;
     private final LostNoticeMapper lostNoticeMapper;
     private final ClaimApplyMapper claimApplyMapper;
+    private final MessageService messageService;
 
     @Override
     @Transactional
     public FoundItemVO publish(FoundItemRequest request, Long currentUserId) {
-        checkWeeklyLimit(currentUserId);
+        checkDraftLimit(currentUserId);
 
         if (riskControlService.containsSensitiveWord(request.getTitle())
                 || riskControlService.containsSensitiveWord(request.getDescription())
@@ -93,7 +95,9 @@ public class FoundItemServiceImpl implements FoundItemService {
 
         FoundItem item = new FoundItem();
         item.setTitle(request.getTitle());
-        item.setCategory(request.getCategory());
+        // 分类可留空：拾获者不必为「这算哪一类」纠结，点位入库时校正
+        String category = request.getCategory() == null ? null : request.getCategory().trim();
+        item.setCategory(category == null || category.isEmpty() ? "其他" : category);
         item.setDescription(request.getDescription());
         item.setFoundLocation(request.getFoundLocation());
         item.setFoundTime(request.getFoundTime());
@@ -102,26 +106,13 @@ public class FoundItemServiceImpl implements FoundItemService {
         String foundTimeText = request.getFoundTimeText() == null ? null : request.getFoundTimeText().trim();
         item.setFoundTimeText(foundTimeText == null || foundTimeText.isEmpty() ? null : foundTimeText);
         item.setImages(request.getImages());
-        item.setClaimQuestion(request.getClaimQuestion());
-        item.setReferenceAnswer(request.getReferenceAnswer());
         item.setPerishable(request.getPerishable() != null ? request.getPerishable() : 0);
-        // 贵重物品：实物放站点储物柜，审核通过后给认领人发取件码开柜
-        boolean valuable = request.getIsValuable() != null && request.getIsValuable() == 1;
-        item.setIsValuable(valuable ? 1 : 0);
-        String lockerNo = request.getLockerNo() == null ? null : request.getLockerNo().trim();
-        item.setLockerNo(valuable && lockerNo != null && !lockerNo.isEmpty() ? lockerNo : null);
-        // 发布后先为"已发布待投放"(6)，不对外公开；发布人线下把实物放入投放点后点"已投放"才变公开(1)
+        // 防伪问题/答案、贵重与柜号、实际拾获者都不在发布阶段填，由点位入库核验时补
+        item.setIsValuable(0);
+        // 发布后先为"已发布待投放"(6)：拾获者送到点位、管理员入库核验后才公开(1)
         item.setItemStatus(ItemStatus.PENDING_PLACEMENT.getCode());
         item.setFounderId(currentUserId);
         item.setDropPointId(request.getDropPointId());
-
-        if (request.getActualFounderId() != null && !request.getActualFounderId().equals(currentUserId)) {
-            User actualFounder = userMapper.selectById(request.getActualFounderId());
-            if (actualFounder == null) {
-                throw new BusinessException(404, "实际拾取者不存在");
-            }
-            item.setActualFounderId(request.getActualFounderId());
-        }
 
         item.setPublishedAt(LocalDateTime.now());
         foundItemMapper.insert(item);
@@ -228,42 +219,39 @@ public class FoundItemServiceImpl implements FoundItemService {
         FoundItem item = getItemOrThrow(id);
 
         if (!item.getFounderId().equals(currentUserId)) {
-            throw new BusinessException(403, "只有发布者可以确认已投放");
+            throw new BusinessException(403, "只有发布者可以确认送到点位");
         }
         if (!item.getItemStatus().equals(ItemStatus.PENDING_PLACEMENT.getCode())) {
-            throw new BusinessException(409, "只有待投放状态的物品可以标记已投放");
+            throw new BusinessException(409, "只有待入库状态的物品可以确认送到点位");
         }
 
-        // 草稿不占额度，但「点已投放」这一步就是真正占用每周公开额度的时刻：
-        // 不公开不审核也不受限，一旦要公开就必须过 3 条上限
-        long publishedThisWeek = foundItemMapper.selectCount(new LambdaQueryWrapper<FoundItem>()
-                .eq(FoundItem::getFounderId, currentUserId)
-                .in(FoundItem::getItemStatus,
-                        ItemStatus.PUBLIC.getCode(),
-                        ItemStatus.CLAIMING.getCode(),
-                        ItemStatus.PICKED_UP.getCode(),
-                        ItemStatus.RETURNING.getCode(),
-                        ItemStatus.EXPIRED.getCode(),
-                        // 作废件同样占额度：否则「投放→作废→再发」可以无限循环绕过周限额
-                        ItemStatus.VOIDED.getCode())
-                .ge(FoundItem::getPublishedAt, LocalDateTime.now().minus(7, ChronoUnit.DAYS)));
-        if (publishedThisWeek >= MAX_WEEKLY_PUBLISH) {
-            throw new BusinessException(429,
-                    "本周已公开 3 条招领，额度已用完。草稿可留在「待投放」不占额度，下周再点已投放");
-        }
-
-        // 物品转为公开待认领
-        item.setItemStatus(ItemStatus.PUBLIC.getCode());
-        foundItemMapper.updateById(item);
-
-        // hand_in_log: 0(未投放) → 1(已放置实物待巡检)
+        // 拾获者这一步只表示「我把实物放到点位了」，物品仍停在下架状态，
+        // 真正公开要等点位负责人入库核验并出好防伪问题 —— 审核权、出题权都在点位。
         LambdaQueryWrapper<HandInLog> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(HandInLog::getItemId, id);
         HandInLog log = handInLogMapper.selectOne(wrapper);
-        if (log != null) {
-            log.setHandInStatus(1);
-            log.setHandedInAt(LocalDateTime.now());
+        if (log == null) {
+            log = new HandInLog();
+            log.setItemId(item.getId());
+            log.setDropPointId(item.getDropPointId());
+        } else if (log.getHandInStatus() != null && log.getHandInStatus() == 1) {
+            return; // 已经点过，重复点不报错也不重复提醒
+        }
+        // hand_in_log: 0(未送到) → 1(已放置实物，等点位入库核验)
+        log.setHandInStatus(1);
+        log.setHandedInAt(LocalDateTime.now());
+        if (log.getId() == null) {
+            handInLogMapper.insert(log);
+        } else {
             handInLogMapper.updateById(log);
+        }
+
+        DropPoint point = item.getDropPointId() == null ? null : dropPointMapper.selectById(item.getDropPointId());
+        if (point != null && point.getAdminId() != null) {
+            messageService.push(point.getAdminId(), "有物品待入库核验",
+                    "「" + item.getTitle() + "」的拾获者已把实物放到「" + point.getName()
+                            + "」。请核对实物后点「入库核验」，补上防伪问题和答案，招领才会对失主公开。",
+                    "INTAKE", item.getId(), null);
         }
     }
 
@@ -326,33 +314,16 @@ public class FoundItemServiceImpl implements FoundItemService {
     }
 
     /**
-     * 发布时的额度检查，按「未公开不占额度」口径分两层：
-     * 1）每周公开额度 3 条：只统计真正进过公开池的（公开/认领中/已领取/归还中/超期）；
-     * 2）草稿上限 5 条：待投放(6)不算公开、不需审核，但同时挂太多要拦，防批量灌数据。
+     * 发布时只拦「待入库草稿」数量：草稿不公开、不占公开额度。
+     * 每周 3 条公开额度改到点位入库核验时校验 —— 真正进公开池的时刻是入库，不是发布。
      */
-    private void checkWeeklyLimit(Long userId) {
-        LocalDateTime weekAgo = LocalDateTime.now().minus(7, ChronoUnit.DAYS);
-        LambdaQueryWrapper<FoundItem> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(FoundItem::getFounderId, userId)
-                .in(FoundItem::getItemStatus,
-                        ItemStatus.PUBLIC.getCode(),
-                        ItemStatus.CLAIMING.getCode(),
-                        ItemStatus.PICKED_UP.getCode(),
-                        ItemStatus.RETURNING.getCode(),
-                        ItemStatus.EXPIRED.getCode(),
-                        // 作废件同样占额度：否则「投放→作废→再发」可以无限循环绕过周限额
-                        ItemStatus.VOIDED.getCode())
-                .ge(FoundItem::getPublishedAt, weekAgo);
-        if (foundItemMapper.selectCount(wrapper) >= MAX_WEEKLY_PUBLISH) {
-            throw new BusinessException(429, "每周最多公开 3 条招领（待投放草稿不占额度），请下周再试");
-        }
-
+    private void checkDraftLimit(Long userId) {
         LambdaQueryWrapper<FoundItem> draftWrapper = new LambdaQueryWrapper<>();
         draftWrapper.eq(FoundItem::getFounderId, userId)
                 .eq(FoundItem::getItemStatus, ItemStatus.PENDING_PLACEMENT.getCode());
         if (foundItemMapper.selectCount(draftWrapper) >= MAX_PENDING_DRAFTS) {
             throw new BusinessException(429,
-                    "待投放草稿最多 5 条，请先把实物投放并点「已投放」，或作废不再需要的草稿");
+                    "待入库的线索最多 5 条，请先把实物送到点位完成入库，或作废不再需要的草稿");
         }
     }
 

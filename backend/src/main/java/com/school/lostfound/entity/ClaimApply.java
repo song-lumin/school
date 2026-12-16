@@ -37,6 +37,9 @@ public class ClaimApply {
 
     private String confidenceReason;
 
+    /** 置信度来源：AI=模型判读，RULE=规则算法估分 */
+    private String confidenceSource;
+
     private LocalDateTime pickupTime;
 
     private String pickupPhoto;

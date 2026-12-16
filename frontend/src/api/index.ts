@@ -8,6 +8,8 @@ import type {
   PageResult,
   FoundItem,
   FoundItemRequest,
+  ItemIntakeRequest,
+  ItemQuestionRequest,
   ItemQueryRequest,
   DropPoint,
   ClaimApply,
@@ -119,6 +121,16 @@ export const dropPointApi = {
 
   checkItem(id: number | string, data: { itemId: number; checkNote?: string }) {
     return request.put<any, ApiResponse<void>>(`/drop-points/${id}/check`, data)
+  },
+
+  /** 点位入库核验：补防伪问题+答案、贵重柜号，物品转公开并把拾获 +1 结算给拾获者 */
+  intakeItem(id: number | string, itemId: number | string, data: ItemIntakeRequest) {
+    return request.put<any, ApiResponse<string>>(`/drop-points/${id}/items/${itemId}/intake`, data)
+  },
+
+  /** 改题：在站公开的招领重新出防伪问题与参考答案（点位负责人或系统管理员） */
+  updateQuestion(id: number | string, itemId: number | string, data: ItemQuestionRequest) {
+    return request.put<any, ApiResponse<string>>(`/drop-points/${id}/items/${itemId}/question`, data)
   },
 
   getPendingPickups(id: number | string) {
@@ -394,12 +406,12 @@ export const adminApi = {
     return request.get<any, ApiResponse<any>>(`/admin/users/${userId}/credit-logs`)
   },
 
-  /** type=CLAIM 提醒物品发布人审认领；type=DISPUTE 提醒点位负责人处理工单 */
+  /** type=CLAIM 提醒点位负责人审认领（无负责人的站点兜底给拾获者）；type=DISPUTE 提醒点位负责人处理工单 */
   remindPending(type: 'CLAIM' | 'DISPUTE') {
     return request.post<any, ApiResponse<number>>('/admin/remind-pending', null, { params: { type } })
   },
 
-  /** 物品详情的管理员视图：只催办这一件的发布人 */
+  /** 物品详情的管理员视图：只催办这一件的点位负责人 */
   remindItemClaims(itemId: number | string) {
     return request.post<any, ApiResponse<number>>(`/admin/items/${itemId}/remind-claims`)
   },

@@ -53,4 +53,16 @@ public interface DropPointService {
     void resolveSiteLiability(Long id, String note, Long operatorId);
 
     List<InventoryItemVO> getInventory(Long dropPointId, Long operatorId);
+
+    /**
+     * 入库核验：待入库(6) → 公开(1)。
+     * 补齐分类、防伪问题与答案、贵重与柜号、实际拾获者，同时给拾获者结算「发布 1 分」。
+     */
+    void intakeItem(Long dropPointId, Long itemId, com.school.lostfound.dto.ItemIntakeRequest request, Long operatorId);
+
+    /**
+     * 改题：公开待认领(1) 的物品重新拟定防伪问题与答案。
+     * 还挂着待审申请时不允许改 —— 申请人答的是旧题，改完等于偷偷换了考题。
+     */
+    void updateQuestion(Long dropPointId, Long itemId, com.school.lostfound.dto.ItemQuestionRequest request, Long operatorId);
 }

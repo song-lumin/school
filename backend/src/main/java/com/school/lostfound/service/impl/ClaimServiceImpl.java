@@ -18,7 +18,7 @@ import com.school.lostfound.mapper.DropPointMapper;
 import com.school.lostfound.mapper.FoundItemMapper;
 import com.school.lostfound.mapper.UserMapper;
 import com.school.lostfound.service.ClaimService;
-import com.school.lostfound.service.ClaimConfidenceAnalyzer;
+import com.school.lostfound.service.ai.ClaimConfidenceService;
 import com.school.lostfound.service.CreditService;
 import com.school.lostfound.service.MessageService;
 import com.school.lostfound.service.RiskControlService;
@@ -52,6 +52,7 @@ public class ClaimServiceImpl implements ClaimService {
     private final CreditService creditService;
     private final RiskControlService riskControlService;
     private final MessageService messageService;
+    private final ClaimConfidenceService claimConfidenceService;
     private final RedisTemplate<String, Object> redisTemplate;
 
     @Override
@@ -123,10 +124,11 @@ public class ClaimServiceImpl implements ClaimService {
         long successCount = claimApplyMapper.selectCount(successWrapper);
         int existingRejectCount = existing != null && existing.getRejectCount() != null ? existing.getRejectCount() : 0;
 
-        ClaimConfidenceAnalyzer.Analysis confidence = ClaimConfidenceAnalyzer.analyze(
-                request.getAnswer(), item.getTitle() + " " + item.getDescription(),
+        // 置信度：AI 语义判读优先（本地 Ollama），不可用时自动降级规则算法；两者都只给建议分
+        ClaimConfidenceService.Judgement confidence = claimConfidenceService.judge(
+                request.getAnswer(), item.getTitle(), item.getDescription(), item.getClaimQuestion(),
                 item.getReferenceAnswer(),
-                creditScore, (int) successCount, existingRejectCount);
+                creditScore, (int) successCount, existingRejectCount, List.of());
         apply.setItemId(request.getItemId());
         apply.setSourceNoticeId(sourceNoticeId);
         apply.setClaimerId(currentUserId);
@@ -134,6 +136,7 @@ public class ClaimServiceImpl implements ClaimService {
         apply.setConfidenceScore(confidence.score());
         apply.setLowConfidence(confidence.lowConfidence() ? 1 : 0);
         apply.setConfidenceReason(confidence.reason());
+        apply.setConfidenceSource(confidence.source());
         apply.setApplyStatus(ClaimStatus.PENDING.getCode());
         apply.setCreditIssued(0);
         apply.setCreditRollback(0);
@@ -147,7 +150,7 @@ public class ClaimServiceImpl implements ClaimService {
             claimApplyMapper.updateById(apply);
         }
 
-        // 有新申请时通知发布人，否则招领只能靠自己反复刷列表才知道有人来认
+        // 有新申请时通知点位负责人（审批权在点位，发布人不参与）；没有点位负责人时兜底通知发布人
         Long applyPublisherId = item.getActualFounderId() != null ? item.getActualFounderId() : item.getFounderId();
         String applyClaimerName = claimer == null ? "用户"
                 : (claimer.getRealName() != null && !claimer.getRealName().isBlank()
@@ -155,9 +158,16 @@ public class ClaimServiceImpl implements ClaimService {
         String confidenceHint = confidence.lowConfidence()
                 ? "该回答置信度偏低（" + confidence.score() + " 分），建议重点核对特征细节。"
                 : "该回答置信度 " + confidence.score() + " 分。";
-        messageService.push(applyPublisherId, "有新的认领申请 · 待你审核",
-                applyClaimerName + " 申请认领你发布的「" + item.getTitle() + "」。" + confidenceHint
-                        + "请到「认领审核」查看回答，决定通过或驳回。",
+        Long notifyId = applyPublisherId;
+        if (item.getDropPointId() != null) {
+            DropPoint applyPoint = dropPointMapper.selectById(item.getDropPointId());
+            if (applyPoint != null && applyPoint.getAdminId() != null) {
+                notifyId = applyPoint.getAdminId();
+            }
+        }
+        messageService.push(notifyId, "有新的认领申请 · 待你审核",
+                applyClaimerName + " 申请认领「" + item.getTitle() + "」。" + confidenceHint
+                        + "请核对回答后决定通过或驳回。",
                 "CLAIM", item.getId(), apply.getId());
 
         return ClaimApplyVO.fromEntity(apply, item.getTitle(), item.getClaimQuestion(),
@@ -170,8 +180,9 @@ public class ClaimServiceImpl implements ClaimService {
         if (item == null) {
             throw new BusinessException(404, "物品不存在");
         }
-        if (!canReviewClaim(item, currentUserId)) {
-            throw new BusinessException(403, "只有发布者或管理员可以查看认领申请");
+        // 发布人可以看自己那件物品的申请（只读），审批权在物品所在点位的负责人
+        if (!canViewClaims(item, currentUserId)) {
+            throw new BusinessException(403, "只有该物品的发布人或点位负责人可以查看认领申请");
         }
 
         LambdaQueryWrapper<ClaimApply> wrapper = new LambdaQueryWrapper<>();
@@ -206,7 +217,7 @@ public class ClaimServiceImpl implements ClaimService {
             throw new BusinessException(404, "物品不存在");
         }
         if (!canReviewClaim(item, currentUserId)) {
-            throw new BusinessException(403, "只有发布者或管理员可以审核");
+            throw new BusinessException(403, "只有点位负责人（或系统管理员）可以审核");
         }
         if (!apply.getApplyStatus().equals(ClaimStatus.PENDING.getCode())) {
             throw new BusinessException(409, "申请当前状态不可审核");
@@ -215,35 +226,10 @@ public class ClaimServiceImpl implements ClaimService {
             throw new BusinessException(409, "物品当前状态不可审核认领");
         }
 
-        // 代审：审核人不是发布人（系统管理员/点位管理员帮忙审）。
-        // 规矩是先提醒发布人一声，再落通过；代审单不结算认领积分，避免「帮忙审核」变成刷分口子。
-        User reviewer = userMapper.selectById(currentUserId);
+        // 审核权在点位：认领申请由物品所在点位的负责人（或系统管理员）核对答案后通过。
+        // 发布人只负责把东西送到点位，不再出题也不再审批；这里只留痕是谁审的，与积分无关。
         boolean proxyReview = !item.getFounderId().equals(currentUserId);
         apply.setReviewedByAdmin(proxyReview ? 1 : 0);
-        if (proxyReview) {
-            String reviewerName = reviewer == null ? "管理员"
-                    : (reviewer.getRealName() != null && !reviewer.getRealName().isBlank()
-                    ? reviewer.getRealName() : reviewer.getUsername());
-            User claimerUser = userMapper.selectById(apply.getClaimerId());
-            String claimerName = claimerUser == null ? "有同学"
-                    : (claimerUser.getRealName() != null && !claimerUser.getRealName().isBlank()
-                    ? claimerUser.getRealName() : claimerUser.getUsername());
-            messageService.push(item.getFounderId(), "管理员代为审核 · 你发布的物品",
-                    "管理员 " + reviewerName + " 正在代你审核「" + item.getTitle() + "」的认领申请（申请人："
-                            + claimerName + "）。代审不影响你的拾获奖励（取件完成仍发 +3），"
-                            + "但这笔认领的「认领 +1」不再发放。如你知道该申请人不对，请尽快联系站点拦截。",
-                    "CLAIM", item.getId(), apply.getId());
-            if (item.getDropPointId() != null) {
-                DropPoint proxyPoint = dropPointMapper.selectById(item.getDropPointId());
-                if (proxyPoint != null && proxyPoint.getAdminId() != null
-                        && !proxyPoint.getAdminId().equals(currentUserId)) {
-                    messageService.push(proxyPoint.getAdminId(), "管理员代为审核 · 需你现场把关",
-                            "管理员 " + reviewerName + " 代发布人通过了「" + item.getTitle() + "」的认领申请（申请人："
-                                    + claimerName + "）。请到站时核对证件与物品特征，确认无误再交付签字。",
-                            "CLAIM", item.getId(), apply.getId());
-                }
-            }
-        }
 
         apply.setApplyStatus(ClaimStatus.APPROVED_WAITING_PICKUP.getCode());
         // 贵重物品进储物柜：通过这一秒才发取件码，没通过的人拿不到
@@ -280,7 +266,7 @@ public class ClaimServiceImpl implements ClaimService {
             }
         }
         if (proxyReview) {
-            content.append("本单由管理员代为审核，取件完成后不再发放认领积分。");
+            content.append("本单由点位负责人核对通过，到站后当面交接即可。");
         }
         content.append("到场请带本人证件，与站点当面核对物品后再签字确认，确认取件后才会发放诚信分；")
                 .append("若发现东西不对，直接在「我的认领」点「取消认领」即可，不扣分。");
@@ -321,7 +307,7 @@ public class ClaimServiceImpl implements ClaimService {
             throw new BusinessException(404, "物品不存在");
         }
         if (!canReviewClaim(item, currentUserId)) {
-            throw new BusinessException(403, "只有发布者或管理员可以审核");
+            throw new BusinessException(403, "只有点位负责人（或系统管理员）可以审核");
         }
         if (!apply.getApplyStatus().equals(ClaimStatus.PENDING.getCode())) {
             throw new BusinessException(409, "申请当前状态不可审核");
@@ -419,12 +405,10 @@ public class ClaimServiceImpl implements ClaimService {
             creditService.issueCreditOnce(publisherId, PICKUP_ISSUE_CREDIT, "PICKUP_ISSUE",
                     item.getId(), apply.getId(), "失主取件完成（拾获者）", currentUserId);
         }
-        // 代审单只结算拾获方，认领 +1 不发：审核不是发布人做的，这一分不跟着走
-        boolean proxyReviewed = apply.getReviewedByAdmin() != null && apply.getReviewedByAdmin() == 1;
-        if (!proxyReviewed) {
-            creditService.issueCreditOnce(apply.getClaimerId(), CLAIMANT_CREDIT, "PICKUP_ISSUE",
-                    item.getId(), apply.getId(), "失主取件完成（认领者）", currentUserId);
-        }
+        // 认领 +1 只看「本人到场取件」这一个动作，与谁审的无关：
+        // 审核本来就在点位，如果再按「谁审的」来扣分，等于所有认领人都拿不到这一分。
+        creditService.issueCreditOnce(apply.getClaimerId(), CLAIMANT_CREDIT, "PICKUP_ISSUE",
+                item.getId(), apply.getId(), "失主取件完成（认领者）", currentUserId);
 
         // 转发人额外奖励1分：转发到寻物启事且最终认领成功
         Long forwarderId = item.getForwarderId();
@@ -615,10 +599,10 @@ public class ClaimServiceImpl implements ClaimService {
         String pointName = point == null || point.getName() == null ? "投放点" : point.getName();
 
         String stateForPublisher = "实物未离站，仍在「" + pointName + "」，该招领已重新回到「公开待认领」；"
-                + "同物品其余排队申请已一并作废，有新申请时你会收到审核提醒。";
+                + "同物品其余排队申请已一并作废，有新申请时点位会替你核对。";
         String stateForPoint = "该招领已重新回到「公开待认领」，同物品其余排队申请已作废，可继续接收新申请。";
 
-        messageService.push(publisherId, "取件人现场取消 · 招领待你重新审核",
+        messageService.push(publisherId, "取件人现场取消 · 招领重新公开",
                 claimerName + " 在「" + pointName + "」取件时发现拿错了东西，已现场取消本次认领（不生成纠纷、不扣诚信分，"
                         + "也还没有发放任何奖励）。" + stateForPublisher + "物品归属不变，仍为你发布。",
                 "CLAIM", item.getId(), apply.getId());
@@ -782,12 +766,10 @@ public class ClaimServiceImpl implements ClaimService {
     }
 
     /**
-     * 审核权限:发布者、系统管理员,或物品所在投放点的站点管理员。
+     * 审批权：物品所在投放点的负责人，或系统管理员。
+     * 发布人不再参与 —— 防伪问题是点位入库时出的，答案是点位核对的，审批也归点位。
      */
     private boolean canReviewClaim(FoundItem item, Long currentUserId) {
-        if (item.getFounderId().equals(currentUserId)) {
-            return true;
-        }
         User user = userMapper.selectById(currentUserId);
         if (user == null) {
             return false;
@@ -802,8 +784,13 @@ public class ClaimServiceImpl implements ClaimService {
         return false;
     }
 
+    /** 能看申请的人：发布人（只读，知道自己那件有没有人来认）+ 点位负责人 + 系统管理员 */
+    private boolean canViewClaims(FoundItem item, Long currentUserId) {
+        return item.getFounderId().equals(currentUserId) || canReviewClaim(item, currentUserId);
+    }
+
     /**
-     * 待审核列表范围:系统管理员看全部,站点管理员看自己站点物品+自己发布的物品。
+     * 待审核列表范围:系统管理员看全部,站点管理员只看自己站点物品。
      */
     private List<Long> reviewableItemIds(User user) {
         if (user.getRole() == UserRole.SYS_ADMIN) {
@@ -812,14 +799,11 @@ public class ClaimServiceImpl implements ClaimService {
         List<Long> myPointIds = dropPointMapper.selectList(
                 new LambdaQueryWrapper<DropPoint>().eq(DropPoint::getAdminId, user.getId()))
                 .stream().map(DropPoint::getId).toList();
-        LambdaQueryWrapper<FoundItem> itemWrapper = new LambdaQueryWrapper<>();
         if (myPointIds.isEmpty()) {
-            itemWrapper.eq(FoundItem::getFounderId, user.getId());
-        } else {
-            itemWrapper.and(w -> w.in(FoundItem::getDropPointId, myPointIds)
-                    .or().eq(FoundItem::getFounderId, user.getId()));
+            return List.of();
         }
-        return foundItemMapper.selectList(itemWrapper)
+        return foundItemMapper.selectList(new LambdaQueryWrapper<FoundItem>()
+                        .in(FoundItem::getDropPointId, myPointIds))
                 .stream().map(FoundItem::getId).toList();
     }
 

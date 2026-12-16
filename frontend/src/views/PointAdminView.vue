@@ -25,18 +25,105 @@
         title="当前账号没有绑定任何投放点：本页只显示点位负责人自己点位上的物品与纠纷；系统管理员请到「纠纷管理」查看全部工单并定责。" />
 
       <el-row :gutter="12" class="stat-row">
-        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#909399">{{ stats.pending }}</div><div class="stat-label">待投放</div><div class="stat-sub">发布未点已投放</div></el-card></el-col>
-        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#409eff">{{ stats.placed }}</div><div class="stat-label">已投放</div><div class="stat-sub">公开 + 认领中</div></el-card></el-col>
-        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#e6a23c">{{ stats.picked }}</div><div class="stat-label">已领取</div><div class="stat-sub">保障期内 · 未核对完结</div></el-card></el-col>
+        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#409eff">{{ stats.intakeReady }}</div><div class="stat-label">等我入库</div><div class="stat-sub">人已送到点位</div></el-card></el-col>
+        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#909399">{{ stats.notDelivered }}</div><div class="stat-label">还没送到</div><div class="stat-sub">拾获者未点已送到</div></el-card></el-col>
         <el-col :span="4"><el-card shadow="never" class="stat-card stat-physical"><div class="stat-value" style="color:#67c23a">{{ stats.onSite }}</div><div class="stat-label">在站实物数</div><div class="stat-sub">公开 + 认领中 + 待归还</div></el-card></el-col>
-        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#e6a23c">{{ stats.checking }}</div><div class="stat-label">待核对</div><div class="stat-sub">hand_in_status=1</div></el-card></el-col>
-        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#67c23a">{{ stats.checked }}</div><div class="stat-label">已核对</div><div class="stat-sub">已发/待补发积分</div></el-card></el-col>
+        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#e6a23c">{{ stats.claiming }}</div><div class="stat-label">认领中</div><div class="stat-sub">已通过 · 等来取</div></el-card></el-col>
+        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#b06a1f">{{ pendingClaimCount }}</div><div class="stat-label">待审认领</div><div class="stat-sub">等我核对答案</div></el-card></el-col>
+        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#f56c6c">{{ stats.lost }}</div><div class="stat-label">丢失</div><div class="stat-sub">实物不在站</div></el-card></el-col>
       </el-row>
       <div class="stats-note">
         <span>以上六项都只统计「{{ selectedPointName }}」，与管理工作台「数据仪表盘」的全校数字不是同一范围。</span>
       </div>
 
       <el-tabs v-model="activeTab" @tab-change="onTabChange">
+        <el-tab-pane :label="intakeTabLabel" name="intake">
+          <el-alert
+            type="info"
+            :closable="false"
+            style="margin: 4px 0 12px"
+            title="拾获者只填了捡到的东西并送到点位。你在这里补三件事：确认实物、出防伪问题+答案、入库后物品才公开给失主（同时给拾获者 +1 分）。"
+          />
+          <el-table :data="intakeList" v-loading="loading" stripe>
+            <el-table-column prop="item.id" label="ID" width="70" />
+            <el-table-column label="图片" width="80">
+              <template #default="{ row }">
+                <el-image
+                  v-if="row.item.images && row.item.images.length && !isPlaceholderImage(row.item.images[0])"
+                  :src="row.item.images[0]"
+                  :preview-src-list="row.item.images"
+                  fit="cover"
+                  style="width:48px;height:48px;border-radius:4px"
+                  preview-teleported
+                >
+                  <template #error><div class="thumb-fallback"><el-icon><Box /></el-icon></div></template>
+                </el-image>
+                <div v-else class="thumb-fallback"><el-icon><Box /></el-icon></div>
+              </template>
+            </el-table-column>
+            <el-table-column label="物品" min-width="220">
+              <template #default="{ row }">
+                <router-link :to="`/items/${row.item.id}`" class="item-link">{{ row.item.title }}</router-link>
+                <div class="sub-text">{{ row.item.foundLocation }} · {{ formatTime(row.item.foundTime || row.item.publishedAt) }}</div>
+                <div class="sub-text">拾获者：{{ row.founderName || row.item.founderName || '-' }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="送到情况" width="170">
+              <template #default="{ row }">
+                <el-tag v-if="row.handInStatus === 1" size="small" type="warning">已送到 · 待入库</el-tag>
+                <el-tag v-else size="small" type="info">还没送到</el-tag>
+                <div v-if="row.handInAt" class="sub-text">{{ formatTime(row.handInAt) }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="200" fixed="right">
+              <template #default="{ row }">
+                <el-button type="primary" size="small" @click="openIntakeDialog(row)">入库核验</el-button>
+                <el-button size="small" plain type="danger" @click="openTakedownDialog(row)">下架</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="没有待入库的物品" /></template>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane :label="claimTabLabel" name="claims">
+          <el-table :data="pointClaims" v-loading="claimLoading" stripe>
+            <el-table-column prop="id" label="申请" width="70" />
+            <el-table-column label="物品" min-width="180">
+              <template #default="{ row }">
+                <router-link :to="`/items/${row.itemId}`" class="item-link">{{ row.itemTitle || ('#' + row.itemId) }}</router-link>
+                <div class="sub-text">{{ row.dropPointName || selectedPointName }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="申请人" width="130">
+              <template #default="{ row }">{{ row.claimerName || '-' }}</template>
+            </el-table-column>
+            <el-table-column label="防伪问题 / 回答" min-width="260">
+              <template #default="{ row }">
+                <div class="sub-text">问题：{{ row.claimQuestion || '-' }}</div>
+                <div class="answer-text">回答：{{ row.answer || '-' }}</div>
+                <div class="conf-line" :title="row.confidenceReason || '仅供参考，以你现场核实为准'">
+                  <el-tag size="small" effect="plain" :type="row.confidenceSource === 'AI' ? 'primary' : 'info'">
+                    {{ row.confidenceSource === 'AI' ? 'AI 判读' : '规则估分' }}
+                  </el-tag>
+                  <span v-if="row.lowConfidence === 1" class="warn-text">偏低 · {{ row.confidenceScore ?? '-' }} 分</span>
+                  <span v-else class="sub-text">{{ row.confidenceScore ?? '-' }} 分</span>
+                  <span class="sub-text">建议，不自动通过</span>
+                </div>
+                <div v-if="row.confidenceReason" class="reason-line">{{ row.confidenceReason }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="120">
+              <template #default="{ row }"><el-tag size="small" type="warning">{{ CLAIM_STATUS_MAP[row.applyStatus]?.text || row.applyStatus }}</el-tag></template>
+            </el-table-column>
+            <el-table-column label="操作" width="200" fixed="right">
+              <template #default="{ row }">
+                <el-button type="success" size="small" @click="approveClaim(row)">通过</el-button>
+                <el-button type="danger" size="small" plain @click="rejectClaim(row)">驳回</el-button>
+              </template>
+            </el-table-column>
+            <template #empty><el-empty description="没有待审的认领申请" /></template>
+          </el-table>
+        </el-tab-pane>
         <el-tab-pane label="在站管理清单" name="active">
           <div class="filter-bar">
             <el-input v-model="filter.keyword" placeholder="搜索物品名/描述/位置" style="width:240px" clearable />
@@ -44,12 +131,11 @@
               <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
             </el-select>
             <el-select v-model="filter.biz" placeholder="业务状态" clearable style="width:170px">
-              <el-option label="待投放" value="pending" />
-              <el-option label="已投放" value="placed" />
+              <el-option label="待入库" value="pending" />
+              <el-option label="在站公开" value="placed" />
               <el-option label="已领取(保障期内)" value="picked" />
               <el-option label="待归还" value="returning" />
-              <el-option label="待核对" value="checking" />
-              <el-option label="已核对" value="checked" />
+              <el-option label="已入库核对" value="checked" />
             </el-select>
             <el-button @click="resetFilter">重置</el-button>
           </div>
@@ -82,10 +168,12 @@
             <el-table-column label="分类" width="100"><template #default="{ row }"><el-tag size="small">{{ row.item.category || '-' }}</el-tag></template></el-table-column>
             <el-table-column label="业务状态" width="130"><template #default="{ row }"><el-tag size="small" :type="bizTag(row).type">{{ bizTag(row).text }}</el-tag></template></el-table-column>
             <el-table-column label="核对状态" width="130"><template #default="{ row }"><el-tag size="small" :type="checkTag(row).type">{{ checkTag(row).text }}</el-tag></template></el-table-column>
-            <el-table-column label="操作" width="400" fixed="right">
+            <el-table-column label="操作" width="430" fixed="right">
               <template #default="{ row }">
+                <el-button v-if="row.item.itemStatus === 1" type="warning" size="small" plain @click="openQuestionDialog(row)">改题</el-button>
                 <el-button v-if="row.item.itemStatus === 7" type="success" size="small" :loading="returnInLoading" @click="handleReturnIn(row)">确认归还入库</el-button>
-                <el-button v-if="row.handInStatus === 1" type="primary" size="small" @click="openCheckDialog(row)">{{ row.item.itemStatus === 3 ? '核对补发' : '核对发分' }}</el-button>
+                <el-button v-if="row.handInStatus === 1 && row.item.itemStatus === 3" type="primary" size="small" @click="openCheckDialog(row)">核对补发</el-button>
+                <el-button v-if="row.item.itemStatus === 6" type="primary" size="small" plain @click="openIntakeDialog(row)">去入库</el-button>
                 <el-button v-if="row.item.itemStatus !== 3 && row.item.itemStatus !== 5 && row.item.itemStatus !== 0" type="danger" size="small" plain @click="openTakedownDialog(row)">管理员下架</el-button>
               </template>
             </el-table-column>
@@ -421,6 +509,98 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="intakeVisible" title="入库核验 · 出防伪问题" width="620px">
+      <el-alert
+        type="info"
+        :closable="false"
+        style="margin-bottom:12px"
+        title="入库后物品立刻对全校公开、拾获者拿 +1 分。问题与答案都由你定，失主答题后由你（或系统管理员）核对。"
+      />
+      <p class="check-tip">
+        物品：<b>{{ currentRow?.item.title }}</b>（#{{ currentRow?.item.id }}）·
+        {{ currentRow?.item.foundLocation }} · 拾获者 {{ currentRow?.founderName || currentRow?.item.founderName || '-' }}
+      </p>
+      <el-form label-width="104px" label-position="left">
+        <el-form-item label="分类">
+          <el-select v-model="intakeForm.category" placeholder="留空沿用原分类" clearable style="width: 100%">
+            <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="防伪问题">
+          <el-input
+            v-model="intakeForm.claimQuestion"
+            type="textarea"
+            :rows="2"
+            maxlength="500"
+            show-word-limit
+            placeholder="只有失主知道的细节，例如：卡套里夹着哪张照片？"
+          />
+        </el-form-item>
+        <el-form-item label="参考答案">
+          <el-input
+            v-model="intakeForm.referenceAnswer"
+            type="textarea"
+            :rows="2"
+            maxlength="5000"
+            show-word-limit
+            placeholder="系统用它比对失主回答的置信度，失主看不到"
+          />
+        </el-form-item>
+        <el-form-item label="贵重物品">
+          <el-switch v-model="intakeForm.isValuable" :active-value="1" :inactive-value="0" />
+          <el-input
+            v-if="intakeForm.isValuable === 1"
+            v-model="intakeForm.lockerNo"
+            placeholder="储物柜编号，如 A-03"
+            maxlength="20"
+            style="width: 200px; margin-left: 12px"
+          />
+        </el-form-item>
+        <el-form-item label="实际拾获者">
+          <el-input-number v-model="intakeForm.actualFounderId" :min="1" placeholder="用户ID（选填）" controls-position="right" style="width: 200px" />
+          <span class="sub-text" style="margin-left:8px">积分发给他；不填就发给发布账号</span>
+        </el-form-item>
+        <el-form-item label="易腐品">
+          <el-switch v-model="intakeForm.perishable" :active-value="1" :inactive-value="0" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="intakeVisible = false">取消</el-button>
+        <el-button type="primary" :loading="intakeSubmitting" @click="submitIntake">入库并公开</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="questionVisible" title="改题 · 重新出防伪问题" width="560px">
+      <el-alert
+        type="info"
+        :closable="false"
+        style="margin-bottom:12px"
+        title="题目归点位：题出得不好可以在在站清单里改，改完对之后提交的申请生效；已经有人在答旧题时系统会拦着不让改。"
+      />
+      <p class="check-tip">
+        物品：<b>{{ currentRow?.item.title }}</b>（#{{ currentRow?.item.id }}）· {{ currentRow?.item.foundLocation }}
+      </p>
+      <el-form label-width="92px" label-position="left">
+        <el-form-item label="防伪问题">
+          <el-input v-model="questionForm.claimQuestion" type="textarea" :rows="2" maxlength="500" show-word-limit />
+        </el-form-item>
+        <el-form-item label="参考答案">
+          <el-input
+            v-model="questionForm.referenceAnswer"
+            type="textarea"
+            :rows="2"
+            maxlength="5000"
+            show-word-limit
+            placeholder="失主看不到；系统用它算回答的置信度"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="questionVisible = false">取消</el-button>
+        <el-button type="primary" :loading="questionSubmitting" @click="submitQuestion">保存题目</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="takedownDialogVisible" title="管理员下架" width="480px">
       <el-alert type="warning" :closable="false" style="margin-bottom:12px" title="仅当发现重复投放、虚假招领、实物不在站时使用。下架必须填原因，原因与你的账号会写入留档。" />
       <p>下架物品：<b>{{ currentRow?.item.title }}</b>（#{{ currentRow?.item.id }}）</p>
@@ -437,8 +617,8 @@
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Box } from '@element-plus/icons-vue'
-import { dropPointApi, moderationApi, archiveApi, disputeApi, cameraLogAdminApi } from '@/api'
-import { DISPUTE_TYPE_MAP, DISPUTE_VERDICT_OPTIONS, CREDIT_ITEM_LABELS, DISPOSE_LABELS } from '@/types'
+import { dropPointApi, moderationApi, archiveApi, disputeApi, cameraLogAdminApi, claimApi } from '@/api'
+import { DISPUTE_TYPE_MAP, DISPUTE_VERDICT_OPTIONS, CREDIT_ITEM_LABELS, DISPOSE_LABELS, CLAIM_STATUS_MAP } from '@/types'
 import type { DropPoint } from '@/types'
 import { useUserStore } from '@/stores/user'
 import ChatDialog from '@/components/ChatDialog.vue'
@@ -465,7 +645,7 @@ const userStore = useUserStore()
 const isSysAdmin = computed(() => userStore.isAdmin)
 const myPoints = ref<DropPoint[]>([])
 const selectedPointId = ref<number | null>(null)
-const activeTab = ref<'active' | 'dispute' | 'archive'>('active')
+const activeTab = ref<'intake' | 'claims' | 'active' | 'dispute' | 'archive'>('intake')
 
 const filter = ref({ keyword: '', category: '', biz: '' })
 
@@ -585,6 +765,144 @@ const submitDisputeCheck = async () => {
 
 const onTabChange = (tab: string | number) => {
   if (tab === 'dispute') { fetchPointDisputes(); fetchCameraLogs() }
+  if (tab === 'claims') fetchPointClaims()
+  if (tab === 'intake' || tab === 'active') fetchInventory()
+}
+
+// ===== 待入库：拾获者已把东西送到点位，点位补防伪问题并入库 =====
+const intakeVisible = ref(false)
+const intakeSubmitting = ref(false)
+const intakeForm = reactive({
+  category: '',
+  claimQuestion: '',
+  referenceAnswer: '',
+  isValuable: 0,
+  lockerNo: '',
+  actualFounderId: undefined as number | undefined,
+  perishable: 0
+})
+
+const intakeList = computed(() => inventory.value.filter(r => r.item.itemStatus === 6))
+const intakeTabLabel = computed(() => {
+  const ready = intakeList.value.filter(r => r.handInStatus === 1).length
+  return ready ? `待入库 (${ready})` : '待入库'
+})
+
+const openIntakeDialog = (row: InventoryRow) => {
+  currentRow.value = row
+  intakeForm.category = row.item.category || ''
+  intakeForm.claimQuestion = row.item.claimQuestion || ''
+  intakeForm.referenceAnswer = ''
+  intakeForm.isValuable = row.item.isValuable === 1 ? 1 : 0
+  intakeForm.lockerNo = row.item.lockerNo || ''
+  intakeForm.actualFounderId = undefined
+  intakeForm.perishable = row.item.perishable === 1 ? 1 : 0
+  intakeVisible.value = true
+}
+
+const submitIntake = async () => {
+  if (!selectedPointId.value || !currentRow.value) return
+  if (!intakeForm.claimQuestion.trim()) { ElMessage.warning('请先写一条防伪问题'); return }
+  if (!intakeForm.referenceAnswer.trim()) { ElMessage.warning('请写下参考答案，方便后面核对'); return }
+  if (intakeForm.isValuable === 1 && !intakeForm.lockerNo.trim()) {
+    ElMessage.warning('贵重物品要填储物柜编号'); return
+  }
+  intakeSubmitting.value = true
+  try {
+    const res = await dropPointApi.intakeItem(selectedPointId.value, currentRow.value.item.id, {
+      category: intakeForm.category || undefined,
+      claimQuestion: intakeForm.claimQuestion.trim(),
+      referenceAnswer: intakeForm.referenceAnswer.trim(),
+      isValuable: intakeForm.isValuable,
+      lockerNo: intakeForm.isValuable === 1 ? intakeForm.lockerNo.trim() : undefined,
+      actualFounderId: intakeForm.actualFounderId || undefined,
+      perishable: intakeForm.perishable
+    })
+    ElMessage.success(res.data || '已入库公开，拾获者 +1 分')
+    intakeVisible.value = false
+    fetchAll()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '入库失败')
+  } finally { intakeSubmitting.value = false }
+}
+
+// ===== 改题：在站公开的招领重新出防伪问题（点位负责人 / 系统管理员都能改） =====
+const questionVisible = ref(false)
+const questionSubmitting = ref(false)
+const questionForm = reactive({ claimQuestion: '', referenceAnswer: '' })
+
+const openQuestionDialog = (row: InventoryRow) => {
+  currentRow.value = row
+  questionForm.claimQuestion = row.item.claimQuestion || ''
+  questionForm.referenceAnswer = row.item.referenceAnswer || ''
+  questionVisible.value = true
+}
+
+const submitQuestion = async () => {
+  if (!selectedPointId.value || !currentRow.value) return
+  if (!questionForm.claimQuestion.trim()) { ElMessage.warning('防伪问题不能空着'); return }
+  if (!questionForm.referenceAnswer.trim()) { ElMessage.warning('参考答案不能空着，否则没法比对'); return }
+  questionSubmitting.value = true
+  try {
+    const res = await dropPointApi.updateQuestion(selectedPointId.value, currentRow.value.item.id, {
+      claimQuestion: questionForm.claimQuestion.trim(),
+      referenceAnswer: questionForm.referenceAnswer.trim()
+    })
+    ElMessage.success(res.data || '题目已更新')
+    questionVisible.value = false
+    fetchInventory()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '改题失败')
+  } finally { questionSubmitting.value = false }
+}
+
+// ===== 待审认领：答案核对与通过/驳回都在点位做 =====
+const pointClaims = ref<any[]>([])
+const claimLoading = ref(false)
+const pendingClaimCount = ref(0)
+const claimTabLabel = computed(() =>
+  pendingClaimCount.value ? `认领审核 (${pendingClaimCount.value})` : '认领审核')
+
+const fetchPointClaims = async () => {
+  claimLoading.value = true
+  try {
+    const res = await claimApi.listForReview({ status: 0, page: 1, size: 50 })
+    const rows = res.data.records || []
+    pointClaims.value = rows.filter((c: any) => !selectedPointId.value || c.dropPointId === selectedPointId.value)
+    pendingClaimCount.value = pointClaims.value.length
+  } catch (e) {
+    console.error('加载待审认领失败:', e)
+  } finally { claimLoading.value = false }
+}
+
+const approveClaim = async (row: any) => {
+  try {
+    await claimApi.approve(row.id)
+    ElMessage.success('已通过，等失主到站点取件')
+    fetchPointClaims(); fetchInventory()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '操作失败')
+  }
+}
+
+const rejectClaim = async (row: any) => {
+  let reason = ''
+  try {
+    const r = await ElMessageBox.prompt('写清驳回原因，申请人会原样看到', '驳回认领申请', {
+      confirmButtonText: '驳回',
+      cancelButtonText: '取消',
+      inputPlaceholder: '例如：回答里没有提到卡套内的照片',
+      inputValidator: (v: string) => (v && v.trim() ? true : '请填写原因')
+    })
+    reason = r.value.trim()
+  } catch { return }
+  try {
+    await claimApi.reject(row.id, { rejectReason: reason })
+    ElMessage.success('已驳回，申请人已收到原因')
+    fetchPointClaims()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '操作失败')
+  }
 }
 
 /** 待我回填的工单数：站点不在岗时用它提醒自己一登录就先处理 */
@@ -658,18 +976,18 @@ const isArchived = (row: InventoryRow) => {
 }
 
 const stats = computed(() => {
-  const s = { pending: 0, placed: 0, picked: 0, onSite: 0, checking: 0, checked: 0, lost: 0 }
+  const s = { intakeReady: 0, notDelivered: 0, onSite: 0, claiming: 0, checked: 0, lost: 0 }
   inventory.value.forEach(r => {
-    if (isArchived(r)) return
     const st = r.item.itemStatus
-    // 丢失 = 实物已不在站：只计入丢失数，不参与在站与核对统计
+    // 丢失 = 实物已不在站：只计入丢失数，不参与在站统计
     if (st === 8) { s.lost++; return }
-    if (st === 6) s.pending++
-    if (st === 1 || st === 2) s.placed++
-    if (st === 3 && withinWarranty(r)) s.picked++
+    if (st === 6) {
+      if (r.handInStatus === 1) s.intakeReady++
+      else s.notDelivered++
+    }
+    if (st === 2) s.claiming++
     // 在站实物 = 此刻还在站点的件：公开 + 认领中 + 待归还
     if (st === 1 || st === 2 || st === 7) s.onSite++
-    if (r.handInStatus === 1) s.checking++
     if (r.handInStatus === 2) s.checked++
   })
   return s
@@ -724,9 +1042,9 @@ const lostFiltered = computed(() => lostList.value.filter(r => {
 
 const bizTag = (row: InventoryRow) => {
   const st = row.item.itemStatus
-  if (st === 6) return { type: 'info', text: '待投放' }
+  if (st === 6) return { type: 'info', text: '待入库' }
   if (st === 2) return { type: 'warning', text: '认领中' }
-  if (st === 1) return { type: 'success', text: '已投放' }
+  if (st === 1) return { type: 'success', text: '在站公开' }
   if (st === 7) return { type: 'danger', text: '待归还' }
   if (st === 3) return withinWarranty(row)
     ? { type: 'primary', text: '已领取(保障期内)' }
@@ -738,9 +1056,9 @@ const bizTag = (row: InventoryRow) => {
   return { type: 'info', text: '未知' }
 }
 const checkTag = (row: InventoryRow) => {
-  if (row.handInStatus === 2) return { type: 'success', text: '已核对' }
-  if (row.handInStatus === 1) return { type: 'warning', text: '待核对' }
-  return { type: 'info', text: '未投放' }
+  if (row.handInStatus === 2) return { type: 'success', text: '已入库核对' }
+  if (row.handInStatus === 1) return { type: 'warning', text: '已送到待入库' }
+  return { type: 'info', text: '未送到' }
 }
 
 const fetchMyPoints = async () => {
@@ -768,7 +1086,7 @@ const fetchArchive = async () => {
   } finally { archiveLoading.value = false }
 }
 
-const fetchAll = () => { fetchInventory(); fetchArchive() }
+const fetchAll = () => { fetchInventory(); fetchArchive(); fetchPointClaims() }
 
 const openCheckDialog = (row: InventoryRow) => { currentRow.value = row; checkNote.value = ''; checkDialogVisible.value = true }
 const handleCheck = async () => {
@@ -881,4 +1199,6 @@ onMounted(async () => { await fetchMyPoints(); fetchAll(); fetchPointDisputes();
 .check-note { font-size: 12px; color: #6b7c73; line-height: 1.5; margin-top: 4px; }
 .warn-text { color: #a0601f; }
 .danger-text { color: #c45656; }
+.conf-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.reason-line { font-size: 11px; color: #8a9a91; line-height: 1.5; margin-top: 2px; }
 </style>

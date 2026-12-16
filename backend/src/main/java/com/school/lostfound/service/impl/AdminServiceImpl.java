@@ -175,10 +175,18 @@ public class AdminServiceImpl implements AdminService {
         if (founderId == null) {
             return 0;
         }
-        messageService.push(founderId,
-                "有 " + pending.size() + " 条认领申请待你审核",
-                "物品《" + item.getTitle() + "》有人申请认领。请到「我的认领」同意或驳回；"
-                        + "逾期不处理，管理员会代为审核，代审单取件后不再发认领积分。",
+        // 审批权在点位：优先提醒物品所在站点的负责人，站点没有负责人时才兜底发给拾获者
+        Long notifyTarget = founderId;
+        if (item.getDropPointId() != null) {
+            DropPoint remindPoint = dropPointMapper.selectById(item.getDropPointId());
+            if (remindPoint != null && remindPoint.getAdminId() != null) {
+                notifyTarget = remindPoint.getAdminId();
+            }
+        }
+        messageService.push(notifyTarget,
+                "有 " + pending.size() + " 条认领申请待点位核对",
+                "物品《" + item.getTitle() + "》有人申请认领。请到「点位工作台 · 认领审核」对照答案同意或驳回；"
+                        + "到站当面交接、签字后才结算积分。",
                 "CLAIM_REMIND", itemId, pending.get(0).getId());
         return 1;
     }
@@ -196,12 +204,25 @@ public class AdminServiceImpl implements AdminService {
                     pending.stream().map(ClaimApply::getItemId).filter(Objects::nonNull).distinct().toList());
             Map<Long, FoundItem> itemById = items.stream()
                     .collect(Collectors.toMap(FoundItem::getId, i -> i));
-            Map<Long, List<ClaimApply>> byFounder = pending.stream()
-                    .filter(a -> itemById.containsKey(a.getItemId()))
-                    .collect(Collectors.groupingBy(a -> itemById.get(a.getItemId()).getFounderId()));
+            // 审批权在点位：按「物品所在站点的负责人」分组提醒；没配负责人的站点兜底发给拾获者
+            Map<Long, Long> reviewerByItem = new HashMap<>();
+            for (Map.Entry<Long, FoundItem> ie : itemById.entrySet()) {
+                FoundItem fi = ie.getValue();
+                Long target = fi.getActualFounderId() != null ? fi.getActualFounderId() : fi.getFounderId();
+                if (fi.getDropPointId() != null) {
+                    DropPoint p = dropPointMapper.selectById(fi.getDropPointId());
+                    if (p != null && p.getAdminId() != null) {
+                        target = p.getAdminId();
+                    }
+                }
+                reviewerByItem.put(ie.getKey(), target);
+            }
+            Map<Long, List<ClaimApply>> byReviewer = pending.stream()
+                    .filter(a -> reviewerByItem.get(a.getItemId()) != null)
+                    .collect(Collectors.groupingBy(a -> reviewerByItem.get(a.getItemId())));
 
             int sent = 0;
-            for (Map.Entry<Long, List<ClaimApply>> e : byFounder.entrySet()) {
+            for (Map.Entry<Long, List<ClaimApply>> e : byReviewer.entrySet()) {
                 List<ClaimApply> list = e.getValue();
                 List<String> titles = list.stream()
                         .map(a -> "《" + itemById.get(a.getItemId()).getTitle() + "》")
@@ -209,8 +230,9 @@ public class AdminServiceImpl implements AdminService {
                 String titleText = String.join("、", titles) + (list.stream()
                         .map(a -> a.getItemId()).distinct().count() > 3 ? " 等" : "");
                 messageService.push(e.getKey(),
-                        "有 " + list.size() + " 条认领申请待你审核",
-                        "物品" + titleText + " 有人申请认领。请到「我的认领」同意或驳回；超时不处理，失主一直拿不到东西。",
+                        "有 " + list.size() + " 条认领申请待点位核对",
+                        "物品" + titleText + " 有人申请认领。请到「点位工作台 · 认领审核」对照答案同意或驳回；"
+                                + "超时不处理，失主一直拿不到东西。",
                         "CLAIM_REMIND", list.get(0).getItemId(), list.get(0).getId());
                 sent++;
             }

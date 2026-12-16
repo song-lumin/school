@@ -28,6 +28,8 @@ public class ClaimApplyVO {
     private Integer confidenceScore;
     private Integer lowConfidence;
     private String confidenceReason;
+    /** AI = 模型判读；RULE = 规则算法估分。前端据此打一个来源标签 */
+    private String confidenceSource;
     private LocalDateTime pickupTime;
     private String pickupPhoto;
     private String pickupSignature;
