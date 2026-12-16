@@ -65,6 +65,14 @@
           <div class="action-bar" v-if="userStore.isLoggedIn">
             <template v-if="isMyItem">
               <el-button
+                v-if="item.itemStatus === 6"
+                type="warning"
+                :loading="acting"
+                @click="handleMarkPlaced"
+              >
+                我已送到点位
+              </el-button>
+              <el-button
                 v-if="item.itemStatus === 1"
                 type="danger"
                 plain
@@ -130,22 +138,16 @@
 
       <div v-if="canSeeClaims" class="claims-panel">
         <div class="claims-heading">
-          <h2>{{ isMyItem ? '收到的认领申请' : '该物品的认领申请（管理员视图）' }}</h2>
+          <h2>{{ isMyItem ? '收到的认领申请（只读）' : '该物品的认领申请（点位视图）' }}</h2>
           <div v-if="!isMyItem" class="proxy-note">
-            管理员代审：点「代为同意」会先给发布人和站点各发一条提醒；代审单取件后不发认领积分（拾获 +3 照发）。催不动就先点「提醒发布人审核」。
+            答案由点位负责人核对，通过即发取件通知；取件完成后认领人 +1、拾获者 +3。
           </div>
-          <div
-            v-if="!isMyItem && pendingClaimCount > 0"
-            style="display: flex; align-items: center; gap: 10px;"
-          >
-            <span style="font-size: 13px; color: #b06a1f;">待审核 {{ pendingClaimCount }} 条</span>
-            <el-button size="small" type="warning" plain :loading="reminding" @click="remindFounder">
-              提醒发布人审核
-            </el-button>
+          <div v-if="isMyItem && pendingClaimCount > 0" style="font-size: 13px; color: #b06a1f;">
+            待审核 {{ pendingClaimCount }} 条 · 点位负责人会核对答案，你不用处理
           </div>
         </div>
         <el-empty
-          :description="isMyItem ? '暂无申请' : '暂无申请：有人申请后可在这里提醒发布人，或直接代审'"
+          :description="isMyItem ? '暂无申请：有人申请后点位会核对答案' : '暂无申请'"
           v-if="claims.length === 0"
           :image-size="60"
         />
@@ -153,7 +155,7 @@
           <el-table-column prop="claimerName" label="申请人" width="110" />
           <el-table-column label="答案与审核提示" min-width="220">
             <template #default="{ row }">
-              <div class="answer-review"><span>{{ row.answer }}</span><el-tag v-if="row.lowConfidence === 1" size="small" type="warning">低置信度建议</el-tag><small v-if="row.lowConfidence === 1">{{ row.confidenceReason }}</small></div>
+              <div class="answer-review"><span>{{ row.answer }}</span><el-tag size="small" effect="plain" type="info">{{ row.confidenceSource === 'AI' ? 'AI 判读' : '规则估分' }}</el-tag><el-tag v-if="row.lowConfidence === 1" size="small" type="warning">低置信度建议</el-tag><small v-if="row.lowConfidence === 1">{{ row.confidenceReason }}</small></div>
             </template>
           </el-table-column>
           <el-table-column label="来源" width="130">
@@ -165,23 +167,19 @@
           <el-table-column prop="createdAt" label="申请时间" width="160">
             <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
           </el-table-column>
-          <el-table-column prop="applyStatus" label="状态" width="90">
+          <el-table-column prop="applyStatus" label="状态" width="110">
             <template #default="{ row }">
               <el-tag size="small" :type="CLAIM_STATUS_MAP[row.applyStatus]?.type || 'info'">
                 {{ CLAIM_STATUS_MAP[row.applyStatus]?.text || '未知' }}
               </el-tag>
-              <el-tag v-if="row.reviewedByAdmin === 1" size="small" type="warning" style="margin-left: 4px">代审</el-tag>
+              <el-tag v-if="row.reviewedByAdmin === 1" size="small" type="info" style="margin-left: 4px">点位审核</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="172">
+          <el-table-column v-if="canReviewHere" label="操作" width="140">
             <template #default="{ row }">
               <template v-if="row.applyStatus === 0">
-                <el-button link type="success" @click="handleApprove(row)">
-                  {{ isMyItem ? '同意' : '代为同意' }}
-                </el-button>
-                <el-button link type="danger" @click="openRejectDialog(row)">
-                  {{ isMyItem ? '驳回' : '代为驳回' }}
-                </el-button>
+                <el-button link type="success" @click="handleApprove(row)">同意</el-button>
+                <el-button link type="danger" @click="openRejectDialog(row)">驳回</el-button>
               </template>
             </template>
           </el-table-column>
@@ -282,7 +280,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { foundItemApi, claimApi, lostNoticeApi, reportApi, moderationApi, adminApi } from '@/api'
+import { foundItemApi, claimApi, lostNoticeApi, reportApi, moderationApi } from '@/api'
 import EvidenceUpload from '@/components/EvidenceUpload.vue'
 import { useUserStore } from '@/stores/user'
 import { ITEM_STATUS_MAP, CLAIM_STATUS_MAP } from '@/types'
@@ -298,20 +296,7 @@ const acting = ref(false)
 const item = ref<FoundItem | null>(null)
 const claims = ref<ClaimApply[]>([])
 const claimsForbidden = ref(false)
-const reminding = ref(false)
 const pendingClaimCount = computed(() => claims.value.filter(c => c.applyStatus === 0).length)
-const remindFounder = async () => {
-  if (reminding.value) return
-  reminding.value = true
-  try {
-    const res = await adminApi.remindItemClaims(itemId.value)
-    ElMessage.success(res.data ? '已提醒发布人审核' : '该物品没有待审核的申请')
-  } catch (e: any) {
-    ElMessage.error(e?.response?.data?.message || '提醒失败')
-  } finally {
-    reminding.value = false
-  }
-}
 
 const claimDialogVisible = ref(false)
 const claimAnswer = ref('')
@@ -341,6 +326,9 @@ const isMyItem = computed(() => {
   return !!item.value && userStore.userInfo?.id === item.value.founderId
 })
 const isReviewer = computed(() => isMyItem.value || userStore.isAdmin || userStore.isPointAdmin)
+/** 能不能在这里点通过/驳回：只有物品所在点位的负责人和系统管理员；发布人只读 */
+const canReviewHere = computed(() =>
+  userStore.isAdmin || (userStore.isPointAdmin && !!item.value && !item.value.pointLocked))
 const canSeeClaims = computed(() => !!item.value && isReviewer.value && item.value.itemStatus !== 0 && !claimsForbidden.value)
 
 const isPlaceholderImage = (src: string) => src.includes('example.com')
@@ -423,6 +411,21 @@ const handleArchive = async () => {
   }
 }
 
+const handleMarkPlaced = async () => {
+  try {
+    await ElMessageBox.confirm('确认已经把东西交到点位（或放进投放箱）？点位入库核验后招领就会公开。',
+      '我已送到点位', { confirmButtonText: '已送到', cancelButtonText: '还没送', type: 'warning' })
+  } catch { return }
+  acting.value = true
+  try {
+    await foundItemApi.markPlaced(itemId.value)
+    ElMessage.success('已登记，等点位入库核验')
+    await fetchDetail()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '登记失败')
+  } finally { acting.value = false }
+}
+
 const handleClaim = async () => {
   if (!claimAnswer.value.trim()) {
     ElMessage.warning('请输入答案')
@@ -431,7 +434,7 @@ const handleClaim = async () => {
   claiming.value = true
   try {
     await claimApi.apply({ itemId: Number(itemId.value), answer: claimAnswer.value })
-    ElMessage.success('申请已提交，等待发布人审核')
+    ElMessage.success('申请已提交，等点位核对答案')
     claimDialogVisible.value = false
     claimAnswer.value = ''
   } catch (error) {

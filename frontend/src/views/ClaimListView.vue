@@ -5,7 +5,7 @@
         <div class="card-header">
           <el-radio-group v-model="activeTab" @change="handleTabChange">
             <el-radio-button value="my">我的认领申请</el-radio-button>
-            <el-radio-button value="received">收到的申请</el-radio-button>
+            <el-radio-button value="received">我捡到的（只读）</el-radio-button>
           </el-radio-group>
         </div>
       </template>
@@ -27,11 +27,14 @@
             </template>
           </el-table-column>
           <el-table-column prop="answer" label="我的答案" min-width="180" show-overflow-tooltip />
-          <el-table-column label="置信度" width="90">
+          <el-table-column label="置信度" width="132">
             <template #default="{ row }">
               <span v-if="row.confidenceScore != null">
                 <el-tag size="small" :type="row.lowConfidence === 1 ? 'danger' : 'success'">
                   {{ row.confidenceScore }}分
+                </el-tag>
+                <el-tag size="small" effect="plain" type="info" style="margin-left: 4px">
+                  {{ row.confidenceSource === 'AI' ? 'AI' : '规则' }}
                 </el-tag>
               </span>
               <span v-else>-</span>
@@ -64,7 +67,7 @@
                     <div class="locker-tip">只发给你本人：到柜输入取件码即可开柜，取件后失效；柜号对不上先找站点负责人，别硬输。</div>
                   </div>
                   <div v-if="row.reviewedByAdmin === 1" class="proxy-hint">
-                    本单由管理员代审：取件完成后不发认领积分，拾获方奖励照常。
+                    本单由点位负责人核对通过，到站当面交接即可；取件后你得 +1 分。
                   </div>
                   <div class="station-contact">
                     <span class="sc-point">
@@ -137,7 +140,7 @@
                   <el-tag size="small" :type="ITEM_STATUS_MAP[it.itemStatus]?.type || 'info'" style="margin-left: 8px">
                     {{ ITEM_STATUS_MAP[it.itemStatus]?.text || '未知' }}
                   </el-tag>
-                  <!-- 待投放状态：发布者点"已投放"后公开 -->
+                  <!-- 待入库：拾获者只需把东西送到点位 -->
                   <el-button
                     v-if="it.itemStatus === 6"
                     size="small"
@@ -145,7 +148,7 @@
                     style="margin-left: 12px"
                     @click.stop="handleMarkPlaced(it)"
                   >
-                    我已投放实物，点此公开
+                    我已送到点位
                   </el-button>
                   <el-badge :value="receivedByItem[it.id]?.length || 0" type="primary" style="margin-left: 8px">
                     <span class="collapse-count">申请 {{ receivedByItem[it.id]?.length || 0 }} 条</span>
@@ -153,12 +156,12 @@
                 </div>
               </template>
 
-              <!-- 待投放状态提示 -->
+              <!-- 待入库状态提示 -->
               <el-alert
                 v-if="it.itemStatus === 6"
                 type="info"
                 :closable="false"
-                title="此招领暂未公开。请将实物放入所选投放点存放区后，点击上方'我已投放实物'按钮。"
+                title="这件还没入库：把东西交给点位负责人后点上方按钮即可，防伪问题与审核都由点位负责。"
                 style="margin-bottom: 10px"
               />
 
@@ -169,11 +172,14 @@
               />
               <el-table v-else :data="receivedByItem[it.id]" size="small">
                 <el-table-column prop="claimerName" label="申请人" width="110" />
-                <el-table-column label="置信度" width="90">
+                <el-table-column label="置信度" width="132">
                   <template #default="{ row }">
                     <span v-if="row.confidenceScore != null">
                       <el-tag size="small" :type="row.lowConfidence === 1 ? 'danger' : 'success'">
                         {{ row.confidenceScore }}分
+                      </el-tag>
+                      <el-tag size="small" effect="plain" type="info" style="margin-left: 4px">
+                        {{ row.confidenceSource === 'AI' ? 'AI' : '规则' }}
                       </el-tag>
                     </span>
                     <span v-else>-</span>
@@ -202,15 +208,12 @@
                     <el-tag v-else size="small" :type="CLAIM_STATUS_MAP[row.applyStatus]?.type || 'info'">
                       {{ CLAIM_STATUS_MAP[row.applyStatus]?.text || '未知' }}
                     </el-tag>
-                    <el-tag v-if="row.reviewedByAdmin === 1" size="small" type="warning" style="margin-left: 4px">管理员代审</el-tag>
+                    <el-tag v-if="row.reviewedByAdmin === 1" size="small" type="info" style="margin-left: 4px">点位审核</el-tag>
                   </template>
                 </el-table-column>
                 <el-table-column label="操作" width="150">
                   <template #default="{ row }">
-                    <template v-if="row.applyStatus === 0">
-                      <el-button link type="success" :disabled="acting" @click="handleApprove(row)">同意</el-button>
-                      <el-button link type="danger" :disabled="acting" @click="openRejectDialog(row)">驳回</el-button>
-                    </template>
+                    <span v-if="row.applyStatus === 0" class="no-action">等点位核对答案</span>
                     <el-alert v-else-if="row.applyStatus === 4" type="info" :closable="false" title="失主前往投放点领取中" />
                     <span v-else class="no-action">-</span>
                   </template>
@@ -383,42 +386,14 @@ const refreshCurrent = () => {
   }
 }
 
-const handleApprove = async (row: ClaimApply) => {
-  acting.value = true
-  try {
-    await claimApi.approve(row.id)
-    ElMessage.success('已同意，失主将看到投放点位置并前往领取')
-    refreshCurrent()
-  } catch (error) {
-    console.error('同意失败:', error)
-  } finally {
-    acting.value = false
-  }
-}
-
-const openRejectDialog = (row: ClaimApply) => {
-  ElMessageBox.confirm('确定驳回该认领申请吗？', '驳回认领', { type: 'warning', confirmButtonText: '确认驳回', cancelButtonText: '取消' })
-    .then(async () => {
-      acting.value = true
-      try {
-        await claimApi.reject(row.id, {})
-        ElMessage.success('已驳回')
-        refreshCurrent()
-      } catch (error) {
-        console.error('驳回失败:', error)
-      } finally {
-        acting.value = false
-      }
-    })
-    .catch(() => {})
-}
+// 审核已在点位工作台完成（出题、核对答案、通过/驳回），学生侧只读
 
 const handleMarkPlaced = async (item: FoundItem) => {
   try {
     await ElMessageBox.confirm(
-      '请确认已将实物放入所选投放点存放区。确认后招领将公开对外展示。',
-      '标记已投放',
-      { confirmButtonText: '已投放，公开', cancelButtonText: '还没投放', type: 'warning' }
+      '确认已经把东西交到所选点位（或放进投放箱）？点位入库核验后招领就会公开。',
+      '我已送到点位',
+      { confirmButtonText: '已送到', cancelButtonText: '还没送', type: 'warning' }
     )
   } catch {
     return
@@ -426,10 +401,10 @@ const handleMarkPlaced = async (item: FoundItem) => {
   acting.value = true
   try {
     await foundItemApi.markPlaced(item.id)
-    ElMessage.success('招领已公开，等待失主认领')
+    ElMessage.success('已登记，等点位入库核验')
     fetchReceived()
   } catch (error) {
-    console.error('标记已投放失败:', error)
+    console.error('标记已送到失败:', error)
   } finally {
     acting.value = false
   }
@@ -438,7 +413,7 @@ const handleMarkPlaced = async (item: FoundItem) => {
 const handleCancelPickup = async (row: ClaimApply) => {
   try {
     await ElMessageBox.confirm(
-      '现场核对实物不是您的物品？取消认领后，其他被锁定的申请将解锁恢复。',
+      '现场核对实物不是您的物品？取消后本次认领作废、物品重新公开；其他人排队中的申请会一并作废（不记驳回、不扣分），需要的话重新提交。',
       '取消认领',
       { confirmButtonText: '不是我的，取消', cancelButtonText: '再看看', type: 'warning' }
     )
@@ -448,7 +423,7 @@ const handleCancelPickup = async (row: ClaimApply) => {
   acting.value = true
   try {
     await claimApi.cancelPickup(row.id)
-    ElMessage.success('已取消认领，其他申请已解锁')
+    ElMessage.success('已取消认领，物品重新公开；其他人的旧申请需重新提交')
     fetchMyClaims()
   } catch (error) {
     console.error('取消认领失败:', error)

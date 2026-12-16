@@ -94,7 +94,8 @@ export interface FoundItem {
 
 export interface FoundItemRequest {
   title: string
-  category: string
+  /** 选填，不填后端归入「其他」 */
+  category?: string
   description?: string
   foundLocation: string
   dropPointId?: number
@@ -104,14 +105,24 @@ export interface FoundItemRequest {
   /** 0 精确 / 1 仅日期 / 2 上午 / 3 下午 / 4 傍晚 / 5 晚上 */
   foundTimePrecision?: number
   images?: string[]
-  claimQuestion: string
-  referenceAnswer?: string
   perishable?: number
-  /** 1 = 贵重物品（进储物柜） */
+}
+
+/** 点位入库核验：防伪问题、参考答案、贵重柜号都在这一步由点位补齐 */
+export interface ItemIntakeRequest {
+  category?: string
+  claimQuestion: string
+  referenceAnswer: string
   isValuable?: number
-  /** 储物柜编号（贵重物品填） */
   lockerNo?: string
   actualFounderId?: number
+  perishable?: number
+}
+
+/** 改题：在站公开的招领重新出防伪问题与参考答案 */
+export interface ItemQuestionRequest {
+  claimQuestion: string
+  referenceAnswer: string
 }
 
 export interface ItemQueryRequest {
@@ -151,7 +162,7 @@ export interface ClaimApply {
   pickupCode?: string | null
   lockerNo?: string | null
   isValuable?: number | null
-  /** 1 = 管理员代审（审核人不是发布人） */
+  /** 1 = 审核人不是发布人（点位负责人/系统管理员审的），仅留痕，不影响积分 */
   reviewedByAdmin?: number | null
   dropPointAdminPhone?: string
   claimerId: number
@@ -163,6 +174,8 @@ export interface ClaimApply {
   confidenceScore?: number
   lowConfidence?: number
   confidenceReason?: string
+  /** AI = 模型判读；RULE = 规则算法估分（AI 不可用时自动降级） */
+  confidenceSource?: 'AI' | 'RULE' | null
   /** 物品自身状态（8=丢失；找回后带 itemLostRecoveredAt） */
   itemStatus?: number
   itemLostAt?: string
@@ -471,9 +484,9 @@ export const ITEM_STATUS_MAP: Record<number, { text: string; type: 'info' | 'suc
   3: { text: '已取件', type: 'primary' },
   4: { text: '已归档', type: 'info' },
   5: { text: '已过期', type: 'info' },
-  6: { text: '待投放未公开', type: 'warning' },
+  6: { text: '待入库核验', type: 'warning' },
   7: { text: '待归还', type: 'danger' },
-  8: { text: '丢失待查', type: 'danger' }
+  8: { text: '丢失', type: 'danger' }
 }
 
 export const CLAIM_STATUS_MAP: Record<number, { text: string; type: 'info' | 'success' | 'warning' | 'danger' | 'primary' }> = {
@@ -485,8 +498,9 @@ export const CLAIM_STATUS_MAP: Record<number, { text: string; type: 'info' | 'su
 }
 
 export const HAND_IN_STATUS_MAP: Record<number, { text: string; type: 'info' | 'success' | 'warning' | 'danger' | 'primary' }> = {
-  1: { text: '已交物待核对', type: 'warning' },
-  2: { text: '已核对', type: 'success' }
+  0: { text: '未送到点位', type: 'info' },
+  1: { text: '已送到 · 待入库', type: 'warning' },
+  2: { text: '已入库核对', type: 'success' }
 }
 
 export const NOTICE_STATUS_MAP: Record<number, { text: string; type: 'info' | 'success' | 'warning' | 'danger' | 'primary' }> = {
@@ -513,6 +527,7 @@ export const MESSAGE_BIZ_MAP: Record<string, { text: string; type: 'info' | 'suc
   DISPUTE: { text: '申诉处理', type: 'danger' },
   RETURN: { text: '归还入库', type: 'success' },
   CLAIM: { text: '认领进展', type: 'primary' },
+  INTAKE: { text: '点位入库', type: 'warning' },
   ITEM_NOT_FOUND: { text: '找不到物品', type: 'info' },
   CHAT: { text: '沟通留言', type: 'warning' }
 }
