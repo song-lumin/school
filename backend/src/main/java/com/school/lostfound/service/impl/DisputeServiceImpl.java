@@ -25,6 +25,7 @@ import com.school.lostfound.mapper.FoundItemMapper;
 import com.school.lostfound.mapper.UserMapper;
 import com.school.lostfound.service.CreditService;
 import com.school.lostfound.service.DisputeService;
+import com.school.lostfound.service.LostRecordService;
 import com.school.lostfound.service.MessageService;
 import com.school.lostfound.vo.DisputeVO;
 import lombok.RequiredArgsConstructor;
@@ -107,6 +108,7 @@ public class DisputeServiceImpl implements DisputeService {
     private final CreditService creditService;
     private final MessageService messageService;
     private final DropPointMapper dropPointMapper;
+    private final LostRecordService lostRecordService;
 
     @Override
     @Transactional
@@ -198,6 +200,16 @@ public class DisputeServiceImpl implements DisputeService {
                         .last("LIMIT 1"))
                 .stream().findFirst()
                 .orElseThrow(() -> new BusinessException(409, "该物品没有已完成的认领订单，无法发起冒领申诉"));
+
+        // 冒领申诉与其他类型同口径：同一件物品同时只允许一张待处理工单。
+        // 不加这条，同一件物品可以被反复申诉，每次都要打扰站点与取件人。
+        long pendingFalseClaim = disputeMapper.selectCount(new LambdaQueryWrapper<Dispute>()
+                .eq(Dispute::getItemId, item.getId())
+                .eq(Dispute::getDisputeType, TYPE_FALSE_CLAIM)
+                .in(Dispute::getStatus, STATUS_PENDING, STATUS_PROCESSING));
+        if (pendingFalseClaim > 0) {
+            throw new BusinessException(409, "该物品已有待核查的冒领申诉，请等待处理结果");
+        }
 
         Dispute dispute = new Dispute();
         dispute.setApplicantId(currentUserId);
@@ -535,7 +547,7 @@ public class DisputeServiceImpl implements DisputeService {
         // 站点已判「丢失」：实物确实不在架上，先下架进丢失管理，别再挂在公开池里误导人；
         // 之后系统管理员确认结案，或站点找到后标记「已找回」重新公开。
         if ("LOST".equals(dispute.getSiteDispose())) {
-            markItemLost(dispute.getItemId());
+            markItemLost(dispute.getItemId(), operatorId, "站点现场核查结论：实物不在站，判为丢失");
         }
 
         dispute.setStatus(STATUS_CREDIT_PENDING);
@@ -737,8 +749,8 @@ public class DisputeServiceImpl implements DisputeService {
         handleInternal(id, request, operatorId, false);
     }
 
-    /** 判为丢失：状态置 8 并记下进丢失管理的时间（已有时间不覆盖） */
-    private void markItemLost(Long itemId) {
+    /** 判为丢失：状态置 8 并记下进丢失管理的时间（已有时间不覆盖），同时开一份丢失档案 */
+    private void markItemLost(Long itemId, Long operatorId, String reason) {
         if (itemId == null) {
             return;
         }
@@ -756,6 +768,8 @@ public class DisputeServiceImpl implements DisputeService {
                 .set(FoundItem::getLostAt, item.getLostAt())
                 .set(FoundItem::getLostRecoveredAt, null)
                 .set(FoundItem::getClaimedAt, null));
+        item.setItemStatus(ItemStatus.LOST.getCode());
+        lostRecordService.open(item, "DISPUTE", operatorId, reason);
     }
 
     /** 驳回丢失结论：物品回到公开待认领，清掉丢失管理的时间戳，并叫站点把实物重新上架 */
@@ -777,6 +791,7 @@ public class DisputeServiceImpl implements DisputeService {
                 .set(FoundItem::getPublishedAt, LocalDateTime.now())
                 .set(FoundItem::getExpireWarningSent, 0));
 
+        lostRecordService.onClosed(item.getId(), operatorId, "VOIDED", "丢失结论被驳回，物品回到公开池");
         DropPoint point = item.getDropPointId() == null ? null : dropPointMapper.selectById(item.getDropPointId());
         if (point != null && point.getAdminId() != null) {
             messageService.push(point.getAdminId(), "丢失结论已被驳回 · 请重新上架（工单#" + dispute.getId() + "）",
@@ -1146,11 +1161,19 @@ public class DisputeServiceImpl implements DisputeService {
                         item.setLostAt(LocalDateTime.now());
                     }
                 }
-                case "RETURNING" -> item.setItemStatus(ItemStatus.RETURNING.getCode());
+                case "RETURNING" -> {
+                    item.setItemStatus(ItemStatus.RETURNING.getCode());
+                    // 待归还起点：巡检按这个时间算 14 天提醒 / 30 天作废
+                    item.setReturningAt(LocalDateTime.now());
+                }
                 case "PUBLIC" -> item.setItemStatus(ItemStatus.PUBLIC.getCode());
                 default -> throw new BusinessException(400, "未知的物品处置方式：" + dispose);
             }
             foundItemMapper.updateById(item);
+            if ("LOST".equals(dispose)) {
+                lostRecordService.open(foundItemMapper.selectById(item.getId()), "DISPUTE", operatorId,
+                        "管理员手动定责：物品判为丢失");
+            }
             log.info("手动定责物品处置：disputeId={}, itemId={}, dispose={}", dispute.getId(), item.getId(), dispose);
         }
         log.info("手动定责完成：disputeId={}, 勾选回滚项={}, 物品处置={}",
@@ -1340,6 +1363,7 @@ public class DisputeServiceImpl implements DisputeService {
         claimApplyMapper.updateById(apply);
 
         item.setItemStatus(ItemStatus.RETURNING.getCode());
+        item.setReturningAt(LocalDateTime.now());
         foundItemMapper.updateById(item);
 
         notifyPublisherInvalidated(item, dispute.getId(), label,
@@ -1403,6 +1427,7 @@ public class DisputeServiceImpl implements DisputeService {
             rollbackSingle(apply.getClaimerId(), "PICKUP_ISSUE", 1, item.getId(), apply.getId(), reason, operatorId);
             bumpMisclaimCount(apply.getClaimerId(), apply.getId());
             item.setItemStatus(ItemStatus.RETURNING.getCode());
+            item.setReturningAt(LocalDateTime.now());
             foundItemMapper.updateById(item);
             notifyPublisherInvalidated(item, dispute.getId(), label,
                     "认领人发现领取的物品与描述不符，该次认领已作废。",
@@ -1527,6 +1552,10 @@ public class DisputeServiceImpl implements DisputeService {
                     .set(FoundItem::getLostAt, item.getLostAt())
                     .set(FoundItem::getLostRecoveredAt, null)
                     .set(FoundItem::getClaimedAt, null));
+
+            item.setItemStatus(ItemStatus.LOST.getCode());
+            lostRecordService.open(item, "DISPUTE", operatorId,
+                    "站点现场核查：实物被他人拿走（工单#" + dispute.getId() + "）");
 
             // 申请不能停在「待取件」：实物已不在站点，再挂着只会让失主空跑一趟
             apply.setApplyStatus(ClaimStatus.REJECTED.getCode());

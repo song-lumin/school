@@ -32,4 +32,20 @@ public class LostItemVO {
     private Long liabilityId;
     /** 0 待处置 1 已处置 */
     private Integer liabilityStatus;
+
+    /** 丢失档案：档案号（未建则为 null） */
+    private Long recordId;
+    /** 档案里的失主（平台用户） */
+    private Long ownerUserId;
+    private String ownerName;
+    /** 失主联系电话（现场登记，可能为空） */
+    private String ownerPhone;
+    /** PLATFORM / OFFLINE / NONE */
+    private String contactChannel;
+    /** 已向失主发出通知几次 */
+    private Integer notifyCount;
+    /** 取走登记：实际取走人姓名 */
+    private String takerName;
+    /** 档案结案类型：TAKEN / ARCHIVED / VOIDED */
+    private String closeType;
 }

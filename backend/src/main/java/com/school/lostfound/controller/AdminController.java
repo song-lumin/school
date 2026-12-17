@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.school.lostfound.service.AdminService;
 import com.school.lostfound.service.ClaimService;
 import com.school.lostfound.service.LostLifecycleService;
+import com.school.lostfound.service.ReportService;
+import com.school.lostfound.service.impl.ReturningLifecycleService;
 import com.school.lostfound.vo.DashboardVO;
 import com.school.lostfound.vo.ExpireWarningVO;
 import com.school.lostfound.vo.Result;
@@ -23,6 +25,8 @@ public class AdminController {
     private final AdminService adminService;
     private final LostLifecycleService lostLifecycleService;
     private final ClaimService claimService;
+    private final ReportService reportService;
+    private final ReturningLifecycleService returningLifecycleService;
 
     @GetMapping("/users")
     public Result<IPage<UserVO>> listUsers(@RequestParam(required = false) String keyword,
@@ -73,6 +77,20 @@ public class AdminController {
         return Result.success(n == 0 ? "没有需要终止的申请" : "已终止 " + n + " 笔并通知本人", n);
     }
 
+    /** 手动跑一次认领审核 SLA 催办（每小时也自动跑一次）：超 24h 未审的先催点位，之后升级管理员 */
+    @PostMapping("/claims/escalate")
+    public Result<Integer> escalatePendingReviews() {
+        int n = claimService.escalatePendingReviews();
+        return Result.success(n == 0 ? "当前没有超时未审的认领" : "已催办 " + n + " 笔待审认领", n);
+    }
+
+    /** 手动跑一次举报处置 SLA 催办（每小时也自动跑一次） */
+    @PostMapping("/reports/escalate")
+    public Result<Integer> escalateUnhandledReports() {
+        int n = reportService.escalateUnhandledReports();
+        return Result.success(n == 0 ? "当前没有超时未处置的举报" : "已催办 " + n + " 条举报", n);
+    }
+
     /** 手动释放超期未取件（默认 30 天）：演示与补跑用 */
     @PostMapping("/pickups/release-stale")
     public Result<Integer> releaseStalePickups(@RequestParam(defaultValue = "30") int days) {
@@ -84,6 +102,13 @@ public class AdminController {
     @PostMapping("/lost/sweep")
     public Result<java.util.Map<String, Object>> sweepLost() {
         java.util.Map<String, Object> r = lostLifecycleService.sweep();
+        return Result.success("巡检完成", r);
+    }
+
+    /** 手动跑一次待归还巡检：14 天催点位 / 30 天自动作废（每天 03:55 也自动跑） */
+    @PostMapping("/returning/sweep")
+    public Result<java.util.Map<String, Object>> sweepReturning() {
+        java.util.Map<String, Object> r = returningLifecycleService.sweep();
         return Result.success("巡检完成", r);
     }
 

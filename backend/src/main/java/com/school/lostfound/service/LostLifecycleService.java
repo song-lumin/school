@@ -44,6 +44,7 @@ public class LostLifecycleService {
     private final ClaimApplyMapper claimApplyMapper;
     private final DropPointMapper dropPointMapper;
     private final MessageService messageService;
+    private final LostRecordService lostRecordService;
 
     @Transactional
     public Map<String, Object> sweep() {
@@ -151,5 +152,7 @@ public class LostLifecycleService {
                     "RETURN", item.getId(), a.getId());
         }
         log.info("丢失件自动归档：itemId={}, stage={}, reason={}", item.getId(), stage, reason);
+        lostRecordService.onClosed(item.getId(), null,
+                item.getTakenAt() != null ? "TAKEN" : "ARCHIVED", reason);
     }
 }

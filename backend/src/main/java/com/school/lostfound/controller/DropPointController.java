@@ -1,5 +1,6 @@
 package com.school.lostfound.controller;
 
+import com.school.lostfound.dto.BatchQuestionRequest;
 import com.school.lostfound.dto.CheckRequest;
 import com.school.lostfound.dto.DropPointRequest;
 import com.school.lostfound.dto.ItemIntakeRequest;
@@ -136,13 +137,15 @@ public class DropPointController {
         return Result.success("已确认丢失：物品归档结束，这一单到此终止", outcome);
     }
 
-    /** 失主已取走：找回之后的最后一步，物品仍留在丢失清单，满 7 天自动归档 */
+    /** 失主已取走：找回之后的最后一步，登记实际取走人（平台用户）与交付说明，奖励按件只结算一次 */
     @PutMapping("/lost/{itemId}/taken")
     @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
-    public Result<String> lostTaken(@PathVariable Long itemId, Authentication authentication) {
+    public Result<String> lostTaken(@PathVariable Long itemId,
+                                    @RequestBody(required = false) com.school.lostfound.dto.LostTakenRequest request,
+                                    Authentication authentication) {
         Long userId = (Long) authentication.getPrincipal();
-        String outcome = dropPointService.lostTaken(itemId, userId);
-        return Result.success("已登记失主取走：奖励按件只结算一次", outcome);
+        String outcome = dropPointService.lostTaken(itemId, userId, request);
+        return Result.success("已登记失主取走：认领奖励结算给登记的取走人", outcome);
     }
 
     @GetMapping("/lost/list")
@@ -187,5 +190,46 @@ public class DropPointController {
     @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
     public Result<List<InventoryItemVO>> getInventory(@PathVariable Long id, Authentication authentication) {
         return Result.success(dropPointService.getInventory(id, (Long) authentication.getPrincipal()));
+    }
+
+    /** 无参考答案的在库物品：批量补题的入口清单 */
+    @GetMapping("/{id}/items/no-answer")
+    @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
+    public Result<List<InventoryItemVO>> listItemsWithoutAnswer(@PathVariable Long id,
+                                                               Authentication authentication) {
+        return Result.success(dropPointService.listItemsWithoutAnswer(id, (Long) authentication.getPrincipal()));
+    }
+
+    /** 批量补题：一次给多件老物品补上防伪问题与参考答案，坏行跳过并回报原因 */
+    @PostMapping("/{id}/items/batch-question")
+    @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
+    public Result<java.util.Map<String, Object>> batchUpdateQuestions(
+            @PathVariable Long id,
+            @RequestBody BatchQuestionRequest request,
+            Authentication authentication) {
+        java.util.Map<String, Object> result = dropPointService.batchUpdateQuestions(
+                id, request, (Long) authentication.getPrincipal());
+        Object updated = result.get("updated");
+        Object failed = result.get("failed");
+        return Result.success("已补题 " + updated + " 件" +
+                (failed == null || "0".equals(failed.toString()) ? "" : "，" + failed + " 件未通过校验"), result);
+    }
+
+    /** 点位移交：把源站点在库物品整体移交到另一个站点 */
+    @PostMapping("/{id}/transfer")
+    @PreAuthorize("hasAnyRole('POINT_ADMIN', 'SYS_ADMIN')")
+    public Result<java.util.Map<String, Object>> transferItems(
+            @PathVariable Long id,
+            @RequestBody java.util.Map<String, Object> body,
+            Authentication authentication) {
+        Object to = body == null ? null : body.get("toPointId");
+        if (to == null) {
+            throw new com.school.lostfound.exception.BusinessException(400, "请选择要移交到的站点");
+        }
+        Long toPointId = Long.valueOf(to.toString());
+        String reason = body.get("reason") == null ? null : body.get("reason").toString();
+        java.util.Map<String, Object> result = dropPointService.transferItems(
+                id, toPointId, reason, (Long) authentication.getPrincipal());
+        return Result.success("已移交 " + result.get("count") + " 件物品，拾获者与新站点都已收到通知", result);
     }
 }

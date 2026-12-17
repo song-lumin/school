@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.school.lostfound.dto.ClaimApplyRequest;
 import com.school.lostfound.dto.ClaimRejectRequest;
 import com.school.lostfound.entity.ClaimApply;
+import com.school.lostfound.entity.CreditLog;
 import com.school.lostfound.entity.DropPoint;
 import com.school.lostfound.entity.FoundItem;
 import com.school.lostfound.entity.User;
@@ -14,6 +15,7 @@ import com.school.lostfound.enums.ItemStatus;
 import com.school.lostfound.enums.UserRole;
 import com.school.lostfound.exception.BusinessException;
 import com.school.lostfound.mapper.ClaimApplyMapper;
+import com.school.lostfound.mapper.CreditLogMapper;
 import com.school.lostfound.mapper.DropPointMapper;
 import com.school.lostfound.mapper.FoundItemMapper;
 import com.school.lostfound.mapper.UserMapper;
@@ -24,6 +26,7 @@ import com.school.lostfound.service.MessageService;
 import com.school.lostfound.service.RiskControlService;
 import com.school.lostfound.vo.ClaimApplyVO;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,6 +38,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ClaimServiceImpl implements ClaimService {
@@ -45,15 +49,32 @@ public class ClaimServiceImpl implements ClaimService {
     private static final int PICKUP_ISSUE_CREDIT = 3;
     private static final int CLAIMANT_CREDIT = 1;
 
+    /** 现场取消认领满这个次数 → 该物品对该用户关闭 24 小时（防占坑） */
+    private static final int CANCEL_LOCK_THRESHOLD = 2;
+    /** 取消锁定时长（小时） */
+    private static final int CANCEL_LOCK_HOURS = 24;
+    /** 认领审核 SLA：待审超过这么多小时开始催 */
+    private static final int REVIEW_SLA_HOURS = 24;
+    /** 单笔申请最多催办次数 */
+    private static final int REVIEW_MAX_REMIND = 3;
+
+    /** 累计误领满这个次数 → 该用户 24 小时内不能提交任何认领（只限制，不叠加扣分） */
+    private static final int MISCLAIM_LOCK_THRESHOLD = 3;
+    /** 误领锁定小时数：从最近一次计次算起 */
+    private static final int MISCLAIM_LOCK_HOURS = 24;
+
     private final ClaimApplyMapper claimApplyMapper;
     private final FoundItemMapper foundItemMapper;
     private final UserMapper userMapper;
     private final DropPointMapper dropPointMapper;
+    private final CreditLogMapper creditLogMapper;
     private final CreditService creditService;
     private final RiskControlService riskControlService;
     private final MessageService messageService;
     private final ClaimConfidenceService claimConfidenceService;
     private final RedisTemplate<String, Object> redisTemplate;
+    /** 物品重新公开时回捞寻物启事（独立组件，避免与 LostNoticeService 循环依赖） */
+    private final RepublishNoticeMatcher republishNoticeMatcher;
 
     @Override
     @Transactional
@@ -83,6 +104,11 @@ public class ClaimServiceImpl implements ClaimService {
             throw new BusinessException(400, "不能认领自己发布的物品");
         }
 
+        // 误领次数此前只累计、不生效：记满 5 次和 0 次一样。
+        // 口径：累计误领满 3 次，从「最近一次计次」起 24 小时内不能再提交任何认领；
+        // 只限制提交，不叠加扣分（扣分已在误领/冒领结案时一次性算过）。
+        enforceMisclaimLock(currentUserId);
+
         String lockKey = "claim:lock:" + request.getItemId() + ":" + currentUserId;
         Boolean locked = redisTemplate.opsForValue()
                 .setIfAbsent(lockKey, "1", Duration.ofSeconds(5));
@@ -94,6 +120,15 @@ public class ClaimServiceImpl implements ClaimService {
         wrapper.eq(ClaimApply::getItemId, request.getItemId())
                 .eq(ClaimApply::getClaimerId, currentUserId);
         ClaimApply existing = claimApplyMapper.selectOne(wrapper);
+
+        // 现场取消满 2 次的冷却期：挡在提交这一端，否则「占着位置又不去取」没有任何代价
+        if (existing != null && existing.getCancelLockedUntil() != null
+                && existing.getCancelLockedUntil().isAfter(LocalDateTime.now())) {
+            long remainHours = Duration.between(LocalDateTime.now(), existing.getCancelLockedUntil()).toHours() + 1;
+            throw new BusinessException(409, "你在该物品现场取消过 "
+                    + (existing.getCancelCount() == null ? 2 : existing.getCancelCount())
+                    + " 次认领，需再等约 " + remainHours + " 小时才能重新申请");
+        }
 
         if (existing != null) {
             if (existing.getApplyStatus().equals(ClaimStatus.LOCKED.getCode())) {
@@ -226,9 +261,19 @@ public class ClaimServiceImpl implements ClaimService {
             throw new BusinessException(409, "物品当前状态不可审核认领");
         }
 
+        // 自审拦截：审核人是发布人时，等于「自己出的题自己判卷」，必须交给别人（管理员可以，但要留痕）
+        boolean selfReview = item.getFounderId().equals(currentUserId);
+        if (selfReview && !isSysAdmin(currentUserId)) {
+            throw new BusinessException(403, "这是你自己送交的物品，不能自己审核认领，请转交系统管理员处理");
+        }
+        if (selfReview) {
+            log.warn("管理员审核自己送交物品（已留痕）：applyId={}, itemId={}, adminId={}",
+                    id, item.getId(), currentUserId);
+        }
+
         // 审核权在点位：认领申请由物品所在点位的负责人（或系统管理员）核对答案后通过。
         // 发布人只负责把东西送到点位，不再出题也不再审批；这里只留痕是谁审的，与积分无关。
-        boolean proxyReview = !item.getFounderId().equals(currentUserId);
+        boolean proxyReview = !selfReview;
         apply.setReviewedByAdmin(proxyReview ? 1 : 0);
 
         apply.setApplyStatus(ClaimStatus.APPROVED_WAITING_PICKUP.getCode());
@@ -311,6 +356,11 @@ public class ClaimServiceImpl implements ClaimService {
         }
         if (!apply.getApplyStatus().equals(ClaimStatus.PENDING.getCode())) {
             throw new BusinessException(409, "申请当前状态不可审核");
+        }
+
+        // 自审拦截（与 approve 同一口径）：驳回同样不能由发布人自己下判断
+        if (item.getFounderId().equals(currentUserId) && !isSysAdmin(currentUserId)) {
+            throw new BusinessException(403, "这是你自己送交的物品，不能自己审核认领，请转交系统管理员处理");
         }
 
         int newRejectCount = apply.getRejectCount() + 1;
@@ -460,6 +510,9 @@ public class ClaimServiceImpl implements ClaimService {
             item.setClaimedAt(null);
             foundItemMapper.updateById(item);
 
+            // 超期释放同样是一次「重新公开」，把匹配的寻物启事作者捞回来提醒
+            republishNoticeMatcher.onItemRepublished(item);
+
             if (a.getClaimerId() != null) {
                 messageService.push(a.getClaimerId(), "超期未取件 · 本次认领作废",
                         "「" + item.getTitle() + "」审核通过后超过 " + days + " 天没人到站取件，本次认领已自动作废（不扣诚信分）。"
@@ -469,6 +522,7 @@ public class ClaimServiceImpl implements ClaimService {
             released++;
         }
         if (released > 0) {
+            log.info("超期未取件释放：{} 单已作废，物品重新公开并已回捞寻物启事", released);
         }
         return released;
     }
@@ -546,6 +600,13 @@ public class ClaimServiceImpl implements ClaimService {
         // 该条回复变2驳回，wrong_try_count清零（现场核对失败不视为恶意答错）
         apply.setApplyStatus(ClaimStatus.REJECTED.getCode());
         apply.setRejectCount(0);
+        // 但要记「现场取消」次数：占着位置到站又不要，满 2 次该物品对他关闭 24 小时
+        int cancelCount = (apply.getCancelCount() == null ? 0 : apply.getCancelCount()) + 1;
+        apply.setCancelCount(cancelCount);
+        boolean cancelLocked = cancelCount >= CANCEL_LOCK_THRESHOLD;
+        if (cancelLocked) {
+            apply.setCancelLockedUntil(LocalDateTime.now().plusHours(CANCEL_LOCK_HOURS));
+        }
         claimApplyMapper.updateById(apply);
 
         // 排队锁（因他人被审核通过而临时锁定）一律作废：与「取件成功后其余锁定单全部作废」同一结论。
@@ -588,6 +649,20 @@ public class ClaimServiceImpl implements ClaimService {
         // 队列已清空，物品直接退回公开待认领
         item.setItemStatus(ItemStatus.PUBLIC.getCode());
         foundItemMapper.updateById(item);
+
+        // 物品重新公开 → 回捞仍在进行中的寻物启事，提醒曾经丢过这件东西的人
+        republishNoticeMatcher.onItemRepublished(item);
+
+        // 取消方本人也要知道「再取消一次会锁 24 小时」，否则他只会遇到一次莫名其妙的 409
+        messageService.push(apply.getClaimerId(),
+                cancelLocked ? "已取消认领 · 该物品对你锁定 24 小时" : "已取消认领",
+                cancelLocked
+                        ? "你已在「" + item.getTitle() + "」现场取消 " + cancelCount + " 次认领，"
+                        + "该物品对你关闭认领 " + CANCEL_LOCK_HOURS + " 小时（防止占着位置又不到场），到期后可重新申请。"
+                        : "本次认领已取消，不记驳回次数、不扣诚信分，物品已重新公开。"
+                        + "注意：同一物品现场取消满 " + CANCEL_LOCK_THRESHOLD + " 次，会对你的认领关闭 "
+                        + CANCEL_LOCK_HOURS + " 小时。",
+                "CLAIM", item.getId(), apply.getId());
 
         // 有东西重新回到「可认领/待审核」，必须让招领人知道，否则他会以为东西已经给出去了
         Long publisherId = item.getActualFounderId() != null ? item.getActualFounderId() : item.getFounderId();
@@ -763,6 +838,132 @@ public class ClaimServiceImpl implements ClaimService {
         }
 
         return handled;
+    }
+
+    /**
+     * 审核时限催办：待审申请满 24 小时开始催，第一次提醒点位负责人，第 2、3 次升级提醒全体系统管理员。
+     * 单笔最多 3 次、同一个 24 小时窗口内只催一次，避免每小时的定时任务把人刷爆。
+     */
+    @Override
+    @Transactional
+    public int escalatePendingReviews() {
+        LocalDateTime now = LocalDateTime.now();
+        List<ClaimApply> pending = claimApplyMapper.selectList(new LambdaQueryWrapper<ClaimApply>()
+                .eq(ClaimApply::getApplyStatus, ClaimStatus.PENDING.getCode())
+                .le(ClaimApply::getCreatedAt, now.minusHours(REVIEW_SLA_HOURS))
+                .orderByAsc(ClaimApply::getCreatedAt));
+        if (pending.isEmpty()) {
+            return 0;
+        }
+
+        List<User> sysAdmins = userMapper.selectList(new LambdaQueryWrapper<User>()
+                .eq(User::getRole, UserRole.SYS_ADMIN));
+
+        int count = 0;
+        for (ClaimApply apply : pending) {
+            int reminded = apply.getReviewRemindCount() == null ? 0 : apply.getReviewRemindCount();
+            if (reminded >= REVIEW_MAX_REMIND) {
+                continue;
+            }
+            if (apply.getReviewRemindedAt() != null
+                    && apply.getReviewRemindedAt().plusHours(REVIEW_SLA_HOURS).isAfter(now)) {
+                continue;
+            }
+            FoundItem item = foundItemMapper.selectById(apply.getItemId());
+            if (item == null) {
+                continue;
+            }
+
+            DropPoint point = item.getDropPointId() == null ? null : dropPointMapper.selectById(item.getDropPointId());
+            User pointAdmin = point == null || point.getAdminId() == null ? null : userMapper.selectById(point.getAdminId());
+            long waited = apply.getCreatedAt() == null ? REVIEW_SLA_HOURS
+                    : Duration.between(apply.getCreatedAt(), now).toHours();
+            String pointName = point == null || point.getName() == null ? "投放点" : point.getName();
+            String claimerName = displayName(apply.getClaimerId());
+
+            apply.setReviewRemindCount(reminded + 1);
+            apply.setReviewRemindedAt(now);
+            claimApplyMapper.updateById(apply);
+
+            String title;
+            String content;
+            List<Long> targets;
+            if (reminded == 0 && pointAdmin != null) {
+                // 第一次：先催真正该审的人
+                title = "待你审核 · 已等待 " + waited + " 小时（物品 #" + item.getId() + "）";
+                content = claimerName + " 对「" + item.getTitle() + "」的认领申请已经等了 " + waited
+                        + " 小时还没结果（SLA " + REVIEW_SLA_HOURS + " 小时）。"
+                        + "请在点位工作台的「认领审核」里核对回答后通过或驳回；"
+                        + "再拖下去系统会把这件事升级给系统管理员。";
+                targets = List.of(pointAdmin.getId());
+            } else {
+                // 第二次起：升级给管理员，附站点与负责人，方便直接打电话催
+                title = "催办 · 认领审核超时（物品 #" + item.getId() + "）";
+                content = "站点「" + pointName + "」负责人 " + (pointAdmin == null ? "未分配" : displayName(pointAdmin.getId()))
+                        + " 的待审认领已等待 " + waited + " 小时仍未处理（第 " + (reminded + 1) + "/" + REVIEW_MAX_REMIND
+                        + " 次催办）。物品「" + item.getTitle() + "」，申请人 " + claimerName + "。"
+                        + "可电话催办，必要时由管理员直接代审。";
+                targets = sysAdmins.isEmpty()
+                        ? (pointAdmin == null ? List.of() : List.of(pointAdmin.getId()))
+                        : sysAdmins.stream().map(User::getId).toList();
+            }
+            for (Long target : targets) {
+                messageService.push(target, title, content, "CLAIM_SLA", item.getId(), apply.getId());
+            }
+            count++;
+        }
+
+        if (count > 0) {
+            log.info("认领审核 SLA 催办：本次催办 {} 单（SLA={}h，单笔最多{}次）",
+                    count, REVIEW_SLA_HOURS, REVIEW_MAX_REMIND);
+        }
+        return count;
+    }
+
+    /**
+     * 误领阈值：累计误领满 3 次，且最近一次计次在 24 小时内 → 暂时不允许提交认领。
+     * 计次凭证是 credit_log 里的 MISCLAIM_COUNT 流水（0 分，只做事实记录），
+     * 所以这里不需要给用户表加字段，也不会因为管理员改分被绕过。
+     */
+    private void enforceMisclaimLock(Long userId) {
+        long misclaims = creditLogMapper.selectCount(new LambdaQueryWrapper<CreditLog>()
+                .eq(CreditLog::getUserId, userId)
+                .eq(CreditLog::getOperationType, "MISCLAIM_COUNT"));
+        if (misclaims < MISCLAIM_LOCK_THRESHOLD) {
+            return;
+        }
+        CreditLog last = creditLogMapper.selectOne(new LambdaQueryWrapper<CreditLog>()
+                .eq(CreditLog::getUserId, userId)
+                .eq(CreditLog::getOperationType, "MISCLAIM_COUNT")
+                .orderByDesc(CreditLog::getCreatedAt)
+                .last("LIMIT 1"));
+        if (last == null || last.getCreatedAt() == null) {
+            return;
+        }
+        LocalDateTime until = last.getCreatedAt().plusHours(MISCLAIM_LOCK_HOURS);
+        if (until.isAfter(LocalDateTime.now())) {
+            long remainHours = Duration.between(LocalDateTime.now(), until).toHours() + 1;
+            throw new BusinessException(409, "你已累计误领 " + misclaims + " 次，需再等约 " + remainHours
+                    + " 小时才能提交新的认领（从最近一次误领计次起算 " + MISCLAIM_LOCK_HOURS + " 小时）。"
+                    + "请到站先与站点核对实物特征再领取。");
+        }
+    }
+
+    private boolean isSysAdmin(Long userId) {
+        User user = userMapper.selectById(userId);
+        return user != null && user.getRole() == UserRole.SYS_ADMIN;
+    }
+
+    private String displayName(Long userId) {
+        if (userId == null) {
+            return "用户";
+        }
+        User user = userMapper.selectById(userId);
+        if (user == null) {
+            return "用户";
+        }
+        return user.getRealName() != null && !user.getRealName().isBlank()
+                ? user.getRealName() : user.getUsername();
     }
 
     /**

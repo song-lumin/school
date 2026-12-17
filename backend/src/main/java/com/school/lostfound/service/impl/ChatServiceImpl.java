@@ -6,6 +6,7 @@ import com.school.lostfound.entity.ChatMessage;
 import com.school.lostfound.entity.Dispute;
 import com.school.lostfound.entity.DropPoint;
 import com.school.lostfound.entity.FoundItem;
+import com.school.lostfound.entity.LostRecord;
 import com.school.lostfound.entity.User;
 import com.school.lostfound.enums.UserRole;
 import com.school.lostfound.exception.BusinessException;
@@ -13,6 +14,7 @@ import com.school.lostfound.mapper.ChatMessageMapper;
 import com.school.lostfound.mapper.DisputeMapper;
 import com.school.lostfound.mapper.DropPointMapper;
 import com.school.lostfound.mapper.FoundItemMapper;
+import com.school.lostfound.mapper.LostRecordMapper;
 import com.school.lostfound.mapper.UserMapper;
 import com.school.lostfound.service.ChatService;
 import com.school.lostfound.service.MessageService;
@@ -43,6 +45,7 @@ public class ChatServiceImpl implements ChatService {
     private final ChatMessageMapper chatMessageMapper;
     private final DisputeMapper disputeMapper;
     private final FoundItemMapper foundItemMapper;
+    private final LostRecordMapper lostRecordMapper;
     private final DropPointMapper dropPointMapper;
     private final UserMapper userMapper;
     private final MessageService messageService;
@@ -275,6 +278,13 @@ public class ChatServiceImpl implements ChatService {
         if (pointAdminId != null) {
             ids.add(pointAdminId);
         }
+        // 丢失件：失主本人也是会话成员，站点回话要能推到他
+        if (dispute == null && item != null) {
+            LostRecord record = lostRecordOf(item.getId());
+            if (record != null && record.getOwnerUserId() != null) {
+                ids.add(record.getOwnerUserId());
+            }
+        }
         for (User u : userMapper.selectList(null)) {
             if (u.getRole() == UserRole.SYS_ADMIN) {
                 ids.add(u.getId());
@@ -303,8 +313,21 @@ public class ChatServiceImpl implements ChatService {
             if (founder != null && founder.equals(operatorId)) {
                 return;
             }
+            // 丢失档案的失主：判丢后没有工单，也要能和站点对上话
+            LostRecord record = lostRecordOf(item.getId());
+            if (record != null && record.getOwnerUserId() != null && record.getOwnerUserId().equals(operatorId)) {
+                return;
+            }
         }
-        throw new BusinessException(403, "你不在本工单的沟通范围内（仅申诉人、该点位负责人、系统管理员可参与）");
+        throw new BusinessException(403, "你不在这个会话的沟通范围内（申诉人、该点位负责人、丢失件失主、系统管理员可参与）");
+    }
+
+    private LostRecord lostRecordOf(Long itemId) {
+        if (itemId == null) {
+            return null;
+        }
+        return lostRecordMapper.selectOne(new LambdaQueryWrapper<LostRecord>()
+                .eq(LostRecord::getItemId, itemId).last("LIMIT 1"));
     }
 
     private Long pointAdminIdOf(FoundItem item) {

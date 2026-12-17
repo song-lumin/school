@@ -37,8 +37,8 @@ public interface DropPointService {
     /** 丢失待查物品确认丢失：丢失(8) → 归档(4)，这一单在此彻底结束 */
     String lostConfirmed(Long dropPointId, Long itemId, Long operatorId);
 
-    /** 失主已取走：找回之后的最后一步，登记时间与经办人，奖励按件只结算一次 */
-    String lostTaken(Long itemId, Long operatorId);
+    /** 失主已取走：找回之后的最后一步，登记取走人、交付说明与经办人，奖励按件只结算一次 */
+    String lostTaken(Long itemId, Long operatorId, com.school.lostfound.dto.LostTakenRequest request);
 
     /** 丢失管理清单：state = all / pending(未找回) / recovered(已找回) / closed(已确认丢失归档) */
     List<LostItemVO> listLostItems(String state, Long operatorId);
@@ -65,4 +65,24 @@ public interface DropPointService {
      * 还挂着待审申请时不允许改 —— 申请人答的是旧题，改完等于偷偷换了考题。
      */
     void updateQuestion(Long dropPointId, Long itemId, com.school.lostfound.dto.ItemQuestionRequest request, Long operatorId);
+
+    /**
+     * 无参考答案的物品清单：状态 6 待入库 / 1 公开待认领，且 claim_question 或 reference_answer 为空。
+     * 给点位一个「批量补题」入口，否则老物品只能靠规则估分，AI 判读永远用不上。
+     */
+    List<InventoryItemVO> listItemsWithoutAnswer(Long dropPointId, Long operatorId);
+
+    /**
+     * 批量补题：一次提交多条 {itemId, question, answer}，跳过不合法的行并返回成功条数与失败明细。
+     * 只允许状态 6 / 1 且没有待审申请的物品，避免改到正在被答题的那一道。
+     */
+    java.util.Map<String, Object> batchUpdateQuestions(Long dropPointId,
+                                                      com.school.lostfound.dto.BatchQuestionRequest request,
+                                                      Long operatorId);
+
+    /**
+     * 点位移交：把源站点在库（6 待入库 / 1 公开 / 7 待归还）的物品整体移交给目标站点，
+     * 连同未入库物品的送交记录一起转，并通知拾获者、目标站点负责人。源站点一件不留。
+     */
+    java.util.Map<String, Object> transferItems(Long fromPointId, Long toPointId, String reason, Long operatorId);
 }

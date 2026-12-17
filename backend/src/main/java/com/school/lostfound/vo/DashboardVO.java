@@ -2,6 +2,7 @@ package com.school.lostfound.vo;
 
 import lombok.Data;
 
+import java.util.List;
 import java.util.Map;
 
 @Data
@@ -18,4 +19,6 @@ public class DashboardVO {
     private Long pendingDisputes;
     private Map<String, Long> itemsByCategory;
     private Map<String, Long> claimsByDay;
+    /** 工作台待办聚合：每张卡对应一类需要系统管理员动手的事 */
+    private List<TodoItemVO> todos;
 }

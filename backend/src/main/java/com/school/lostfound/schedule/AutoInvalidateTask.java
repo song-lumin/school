@@ -13,21 +13,33 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
- * 定时任务：
- * 1. 发布满7天未点"已投放"(状态6) → 自动作废(0)，hand_in_log置3
- * 2. 普通物品公开满365天、易腐物品公开满7天 → 自动转超期(5)，关闭认领入口
+ * 待入库超时作废（只负责「还没公开的东西」，超期流转归 {@link AutoExpireTask}）。
+ * <ol>
+ *   <li><b>根本没送到点位</b>（待投放 6，且没有「已送到待入库」记录）→ 满 7 天作废，hand_in_log 置 3。</li>
+ *   <li><b>已送到、但点位忘了核对</b>（待投放 6，hand_in_log 是「已送到待入库」）→ 满 30 天作废。
+ *       这一档以前和上面共用 7 天，等于「学生把东西交到站点了、站点忘了点，一周后实物还在抽屉里，
+ *       账上已经判作废」。实物在站点，所以给到 30 天，和待归还件的兜底口径一致。</li>
+ * </ol>
+ * 以前这里还顺手把「公开/认领中满 365 天（易腐 7 天）」也转成超期，和 AutoExpireTask 重复，
+ * 而且会把正在审核的认领单（item=2）一起打断 —— 已移除，超期统一由 AutoExpireTask 在 03:30 处理。
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class AutoInvalidateTask {
 
-    private static final int PENDING_PLACEMENT_TIMEOUT_DAYS = 7;
-    private static final int NORMAL_EXPIRE_DAYS = 365;
-    private static final int PERISHABLE_EXPIRE_DAYS = 7;
+    /** 发布后一直没送到点位：7 天作废（东西根本不在站点，没有保管价值） */
+    private static final int PENDING_DELIVERY_TIMEOUT_DAYS = 7;
+    /** 已送到点位、点位没核对：30 天作废（实物在站点，必须给足处理窗口） */
+    private static final int PENDING_CHECKIN_TIMEOUT_DAYS = 30;
+    private static final int HAND_IN_DELIVERED = 1;
 
     private final FoundItemMapper foundItemMapper;
     private final HandInLogMapper handInLogMapper;
@@ -37,46 +49,57 @@ public class AutoInvalidateTask {
     public void autoInvalidate() {
         LocalDateTime now = LocalDateTime.now();
 
-        // 1. 待投放(6)满7天未投放 → 作废
-        LocalDateTime pendingDeadline = now.minusDays(PENDING_PLACEMENT_TIMEOUT_DAYS);
         List<FoundItem> pendingItems = foundItemMapper.selectList(
                 new LambdaQueryWrapper<FoundItem>()
-                        .eq(FoundItem::getItemStatus, ItemStatus.PENDING_PLACEMENT.getCode())
-                        .le(FoundItem::getPublishedAt, pendingDeadline));
+                        .eq(FoundItem::getItemStatus, ItemStatus.PENDING_PLACEMENT.getCode()));
+        if (pendingItems.isEmpty()) {
+            return;
+        }
+
+        List<Long> pendingIds = pendingItems.stream().map(FoundItem::getId).toList();
+        Map<Long, HandInLog> logByItem = handInLogMapper.selectList(
+                        new LambdaQueryWrapper<HandInLog>().in(HandInLog::getItemId, pendingIds))
+                .stream()
+                .collect(Collectors.toMap(HandInLog::getItemId, Function.identity(), (a, b) -> a));
+
+        List<FoundItem> deliveryTimeout = new ArrayList<>();
+        List<FoundItem> checkinTimeout = new ArrayList<>();
         for (FoundItem item : pendingItems) {
+            HandInLog logRecord = logByItem.get(item.getId());
+            boolean delivered = logRecord != null
+                    && logRecord.getHandInStatus() != null
+                    && logRecord.getHandInStatus() == HAND_IN_DELIVERED;
+            LocalDateTime start = (logRecord != null && logRecord.getHandedInAt() != null)
+                    ? logRecord.getHandedInAt() : item.getPublishedAt();
+            if (start == null) {
+                continue;
+            }
+            if (delivered) {
+                if (start.plusDays(PENDING_CHECKIN_TIMEOUT_DAYS).isBefore(now)) {
+                    checkinTimeout.add(item);
+                }
+            } else if (start.plusDays(PENDING_DELIVERY_TIMEOUT_DAYS).isBefore(now)) {
+                deliveryTimeout.add(item);
+            }
+        }
+
+        List<FoundItem> toVoid = new ArrayList<>(deliveryTimeout);
+        toVoid.addAll(checkinTimeout);
+        for (FoundItem item : toVoid) {
             item.setItemStatus(ItemStatus.VOIDED.getCode());
             foundItemMapper.updateById(item);
-            HandInLog logRecord = handInLogMapper.selectOne(
-                    new LambdaQueryWrapper<HandInLog>().eq(HandInLog::getItemId, item.getId()));
+            HandInLog logRecord = logByItem.get(item.getId());
             if (logRecord != null) {
                 logRecord.setHandInStatus(3);
                 handInLogMapper.updateById(logRecord);
             }
         }
 
-        // 2. 公开/认领中的普通物品满365天、易腐物品满7天 → 超期(5)
-        List<FoundItem> activeItems = foundItemMapper.selectList(
-                new LambdaQueryWrapper<FoundItem>()
-                        .in(FoundItem::getItemStatus,
-                                ItemStatus.PUBLIC.getCode(),
-                                ItemStatus.CLAIMING.getCode()));
-        int expiredCount = 0;
-        for (FoundItem item : activeItems) {
-            int expireDays = item.getPerishable() != null && item.getPerishable() == 1
-                    ? PERISHABLE_EXPIRE_DAYS : NORMAL_EXPIRE_DAYS;
-            if (item.getPublishedAt() != null
-                    && item.getPublishedAt().plusDays(expireDays).isBefore(now)) {
-                item.setItemStatus(ItemStatus.EXPIRED.getCode());
-                foundItemMapper.updateById(item);
-                expiredCount++;
-            }
+        if (!deliveryTimeout.isEmpty()) {
+            log.info("未送到点位自动作废完成（7 天），共 {} 条", deliveryTimeout.size());
         }
-
-        if (!pendingItems.isEmpty()) {
-            log.info("未投放自动作废完成，共处理 {} 条", pendingItems.size());
-        }
-        if (expiredCount > 0) {
-            log.info("超期自动流转完成，共处理 {} 条物品", expiredCount);
+        if (!checkinTimeout.isEmpty()) {
+            log.info("已送到未核对自动作废完成（30 天），共 {} 条", checkinTimeout.size());
         }
     }
 }

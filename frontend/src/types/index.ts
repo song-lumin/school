@@ -357,6 +357,22 @@ export interface DashboardVO {
   pendingDisputes?: number
   itemsByCategory: Record<string, number>
   claimsByDay: Record<string, number>
+  todos?: TodoItem[]
+}
+
+/** 工作台待办卡：一个数字 + 一句下一步 + 一个跳转目标 */
+export interface TodoItem {
+  key: string
+  label: string
+  desc: string
+  count: number
+  overdue: number
+  overdueLabel?: string | null
+  tab?: string | null
+  status?: number | null
+  extra?: string | null
+  action: 'jump' | 'remind' | 'none'
+  remindType?: string | null
 }
 
 export const DISPUTE_TYPE_MAP: Record<string, { text: string; type: 'info' | 'success' | 'warning' | 'danger' | 'primary' }> = {

@@ -57,6 +57,10 @@ public class AutoExpireTask {
         log.info("丢失件生命周期巡检：{}", lostLifecycleService.sweep());
     }
 
+    /**
+     * 超期流转：只动公开池（1）。认领中（2）的物品不碰 —— 上面可能挂着还没审完的认领单，
+     * 把它转成超期会把那张单子从中间打断（悬挂的申请由 03:35 的对账和 30 天未取件释放兜住）。
+     */
     @Scheduled(cron = "0 30 3 * * ?")
     @Transactional
     public void autoExpire() {

@@ -36,6 +36,12 @@ public class ReportLog {
 
     private LocalDateTime handledAt;
 
+    /** 处置 SLA 催办次数（待处理超 24h 提醒管理员，单条最多 3 次） */
+    private Integer slaRemindCount;
+
+    /** 最近一次催办时间 */
+    private LocalDateTime slaRemindedAt;
+
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createdAt;
 

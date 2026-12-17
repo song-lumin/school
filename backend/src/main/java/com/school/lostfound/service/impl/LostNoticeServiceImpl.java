@@ -300,67 +300,10 @@ public class LostNoticeServiceImpl implements LostNoticeService {
     }
 
     private MatchResultVO scoreMatch(LostNotice notice, FoundItem item) {
-        int score = 0;
         List<String> reasons = new ArrayList<>();
-
-        // 时间：拾取时间与丢失时间相差 <= 3 天
-        if (notice.getLostTime() != null && item.getFoundTime() != null) {
-            long diffDays = Math.abs(ChronoUnit.HOURS.between(notice.getLostTime(), item.getFoundTime())) / 24;
-            if (diffDays <= TIME_WINDOW_DAYS) {
-                score += SCORE_TIME_NEAR;
-                reasons.add("时间相近（相差" + diffDays + "天）");
-            }
-        }
-
-        // 地点：丢失地点与拾取地点文本相似（互为子串即命中）
-        if (StringUtils.hasText(notice.getLostLocation()) && StringUtils.hasText(item.getFoundLocation())) {
-            String lost = notice.getLostLocation().replaceAll("\\s+", "");
-            String found = item.getFoundLocation().replaceAll("\\s+", "");
-            if (lost.contains(found) || found.contains(lost)) {
-                score += SCORE_LOCATION_SIMILAR;
-                reasons.add("地点相近");
-            } else {
-                // 部分匹配：共享任一 2 字以上片段（简化为按 2 字滑窗）
-                if (hasCommonFragment(lost, found)) {
-                    score += SCORE_LOCATION_SIMILAR / 2;
-                    reasons.add("地点部分相近");
-                }
-            }
-        }
-
-        // 关键词：标题/描述与启事标题/描述互含
-        String noticeText = normalize(notice.getTitle()) + normalize(notice.getDescription());
-        String itemText = normalize(item.getTitle()) + normalize(item.getDescription());
-        if (StringUtils.hasText(notice.getTitle())
-                && (itemText.contains(normalize(notice.getTitle())) || normalize(notice.getTitle()).length() >= 2 && itemText.contains(normalize(notice.getTitle())))) {
-            score += SCORE_KEYWORD;
-            reasons.add("标题关键词命中");
-        } else if (StringUtils.hasText(notice.getDescription()) && notice.getDescription().length() >= 4) {
-            String[] descTokens = notice.getDescription().split("[，,。.\\s]+");
-            long hits = java.util.Arrays.stream(descTokens)
-                    .filter(t -> t.length() >= 2)
-                    .filter(itemText::contains)
-                    .count();
-            if (hits > 0) {
-                score += SCORE_KEYWORD;
-                reasons.add("描述关键词命中");
-            }
-        }
-
-        return MatchResultVO.fromEntity(item, Math.min(score, 100), reasons);
-    }
-
-    private boolean hasCommonFragment(String a, String b) {
-        for (int i = 0; i + 2 <= a.length(); i++) {
-            if (b.contains(a.substring(i, i + 2))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private String normalize(String text) {
-        return text == null ? "" : text.replaceAll("\\s+", "");
+        // 打分规则抽到 MatchScorer：物品重新公开时的反向回捞用同一套口径，避免两处规则打架
+        int score = MatchScorer.score(notice, item, reasons);
+        return MatchResultVO.fromEntity(item, score, reasons);
     }
 
     private LostNotice getNoticeOrThrow(Long id) {

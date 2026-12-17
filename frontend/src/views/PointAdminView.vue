@@ -25,9 +25,9 @@
         title="当前账号没有绑定任何投放点：本页只显示点位负责人自己点位上的物品与纠纷；系统管理员请到「纠纷管理」查看全部工单并定责。" />
 
       <el-row :gutter="12" class="stat-row">
-        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#409eff">{{ stats.intakeReady }}</div><div class="stat-label">等我入库</div><div class="stat-sub">人已送到点位</div></el-card></el-col>
+        <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#409eff">{{ stats.intakeReady + stats.returning }}</div><div class="stat-label">待入站</div><div class="stat-sub">送到点位 / 误领待收回</div></el-card></el-col>
         <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#909399">{{ stats.notDelivered }}</div><div class="stat-label">还没送到</div><div class="stat-sub">拾获者未点已送到</div></el-card></el-col>
-        <el-col :span="4"><el-card shadow="never" class="stat-card stat-physical"><div class="stat-value" style="color:#67c23a">{{ stats.onSite }}</div><div class="stat-label">在站实物数</div><div class="stat-sub">公开 + 认领中 + 待归还</div></el-card></el-col>
+        <el-col :span="4"><el-card shadow="never" class="stat-card stat-physical"><div class="stat-value" style="color:#67c23a">{{ stats.onSite }}</div><div class="stat-label">在站实物数</div><div class="stat-sub">公开 + 认领中（不含待归还）</div></el-card></el-col>
         <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#e6a23c">{{ stats.claiming }}</div><div class="stat-label">认领中</div><div class="stat-sub">已通过 · 等来取</div></el-card></el-col>
         <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#b06a1f">{{ pendingClaimCount }}</div><div class="stat-label">待审认领</div><div class="stat-sub">等我核对答案</div></el-card></el-col>
         <el-col :span="4"><el-card shadow="never" class="stat-card"><div class="stat-value" style="color:#f56c6c">{{ stats.lost }}</div><div class="stat-label">丢失</div><div class="stat-sub">实物不在站</div></el-card></el-col>
@@ -42,9 +42,9 @@
             type="info"
             :closable="false"
             style="margin: 4px 0 12px"
-            title="拾获者只填了捡到的东西并送到点位。你在这里补三件事：确认实物、出防伪问题+答案、入库后物品才公开给失主（同时给拾获者 +1 分）。"
+            title="这一页只解决一件事：把东西确实收进站。拾获者送来的（待入库）和误领人要送回、超期没取的（待归还）都排在这里——待入库要确认实物 + 出防伪题后入库公开并给拾获者 +1；待归还点「确认归还入库」收回实物。"
           />
-          <el-table :data="intakeList" v-loading="loading" stripe>
+          <el-table :data="intakeStageList" v-loading="loading" stripe>
             <el-table-column prop="item.id" label="ID" width="70" />
             <el-table-column label="图片" width="80">
               <template #default="{ row }">
@@ -68,20 +68,33 @@
                 <div class="sub-text">拾获者：{{ row.founderName || row.item.founderName || '-' }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="送到情况" width="170">
+            <el-table-column label="进站情况" width="180">
               <template #default="{ row }">
-                <el-tag v-if="row.handInStatus === 1" size="small" type="warning">已送到 · 待入库</el-tag>
-                <el-tag v-else size="small" type="info">还没送到</el-tag>
-                <div v-if="row.handInAt" class="sub-text">{{ formatTime(row.handInAt) }}</div>
+                <template v-if="row.item.itemStatus === 7">
+                  <el-tag size="small" type="danger">待归还 · 等收回</el-tag>
+                  <div v-if="row.claimerName" class="sub-text">误领人：{{ row.claimerName }}</div>
+                  <div v-if="row.item.returningAt" class="sub-text">自 {{ formatTime(row.item.returningAt) }} 起</div>
+                </template>
+                <template v-else>
+                  <el-tag v-if="row.handInStatus === 1" size="small" :type="waitDays(row) >= 3 ? 'danger' : 'warning'">
+                    已送到 · 待入库<template v-if="waitDays(row) >= 3"> · 超 {{ waitDays(row) }} 天</template>
+                  </el-tag>
+                  <el-tag v-else size="small" type="info">还没送到</el-tag>
+                  <div v-if="row.handInAt" class="sub-text">{{ formatTime(row.handInAt) }}</div>
+                  <div v-if="row.handInStatus === 1 && waitDays(row) >= 3" class="hint-danger">
+                    点位还没核对，满 30 天会被自动作废
+                  </div>
+                </template>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="200" fixed="right">
+            <el-table-column label="操作" width="210" fixed="right">
               <template #default="{ row }">
-                <el-button type="primary" size="small" @click="openIntakeDialog(row)">入库核验</el-button>
+                <el-button v-if="row.item.itemStatus === 7" type="success" size="small" :loading="returnInLoading" @click="handleReturnIn(row)">确认归还入库</el-button>
+                <el-button v-else type="primary" size="small" @click="openIntakeDialog(row)">入库核验</el-button>
                 <el-button size="small" plain type="danger" @click="openTakedownDialog(row)">下架</el-button>
               </template>
             </el-table-column>
-            <template #empty><el-empty description="没有待入库的物品" /></template>
+            <template #empty><el-empty description="没有待入站的物品" /></template>
           </el-table>
         </el-tab-pane>
 
@@ -134,10 +147,13 @@
               <el-option label="待入库" value="pending" />
               <el-option label="在站公开" value="placed" />
               <el-option label="已领取(保障期内)" value="picked" />
-              <el-option label="待归还" value="returning" />
               <el-option label="已入库核对" value="checked" />
             </el-select>
             <el-button @click="resetFilter">重置</el-button>
+            <el-button type="warning" plain @click="openBatchQuestion">
+              无题补题<span v-if="noAnswerCount"> ({{ noAnswerCount }})</span>
+            </el-button>
+            <el-button plain @click="openTransfer">站点移交</el-button>
           </div>
           <el-table :data="activeList" v-loading="loading" stripe>
             <el-table-column prop="item.id" label="ID" width="70" />
@@ -225,10 +241,11 @@
                 <el-tag v-else size="small" type="danger">丢失</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="286" fixed="right">
+            <el-table-column label="操作" width="330" fixed="right">
               <template #default="{ row }">
+                <el-button size="small" plain @click="openArchive(row)">档案</el-button>
                 <el-button v-if="!row.item.lostRecoveredAt" type="success" size="small" :loading="lostRecoveredLoading" @click="handleLostRecovered(row)">找回</el-button>
-                <el-button v-else-if="!row.item.takenAt" type="primary" size="small" :loading="lostTakenLoading" @click="handleLostTaken(row)">失主已取走</el-button>
+                <el-button v-else-if="!row.item.takenAt" type="primary" size="small" @click="openArchive(row)">失主已取走</el-button>
                 <el-button type="danger" size="small" plain @click="openTakedownDialog(row)">管理员下架</el-button>
               </template>
             </el-table-column>
@@ -464,6 +481,9 @@
 
     <ChatDialog v-model:visible="chatVisible" :dispute-id="chatDisputeId" title="沟通 · 申诉人与系统管理员" />
 
+    <!-- 丢失档案：判丢即建档案，取走登记也在档案里做（+1 才发得对人） -->
+    <LostRecordDialog v-model:visible="archiveVisible" :item-id="archiveItemId" @changed="fetchAll" />
+
     <el-dialog v-model="cameraDialogVisible" title="申请调取监控" width="540px">
       <el-alert
         type="info"
@@ -575,7 +595,7 @@
         type="info"
         :closable="false"
         style="margin-bottom:12px"
-        title="题目归点位：题出得不好可以在在站清单里改，改完对之后提交的申请生效；已经有人在答旧题时系统会拦着不让改。"
+        title="题目归点位：题出得不好可以在在站清单里改，改完对之后提交的申请生效；已经有人在答旧题时系统会拦着不让改。改题不清零驳回次数——计数跟着这件物品走，不跟题目版本。"
       />
       <p class="check-tip">
         物品：<b>{{ currentRow?.item.title }}</b>（#{{ currentRow?.item.id }}）· {{ currentRow?.item.foundLocation }}
@@ -601,6 +621,69 @@
       </template>
     </el-dialog>
 
+    <el-dialog v-model="batchQuestionVisible" title="批量补题 · 给老物品补防伪问题" width="880px">
+      <el-alert
+        type="info"
+        :closable="false"
+        style="margin-bottom:12px"
+        title="这些物品还没有参考答案，AI 判读用不上，只能按规则估分。一次补一批，填好的行才提交，空的跳过。"
+      />
+      <el-table :data="batchRows" size="small" stripe max-height="440">
+        <el-table-column prop="itemId" label="ID" width="64" />
+        <el-table-column label="物品" width="180">
+          <template #default="{ row }">
+            <div>{{ row.title }}</div>
+            <div class="sub-text">{{ row.itemStatus === 6 ? '待入库' : '在站公开' }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="防伪问题" min-width="230">
+          <template #default="{ row }">
+            <el-input v-model="row.claimQuestion" type="textarea" :rows="2" maxlength="500" placeholder="只有失主知道的细节" />
+          </template>
+        </el-table-column>
+        <el-table-column label="参考答案" min-width="230">
+          <template #default="{ row }">
+            <el-input v-model="row.referenceAnswer" type="textarea" :rows="2" maxlength="5000" placeholder="失主看不到" />
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="batchQuestionVisible = false">取消</el-button>
+        <el-button type="primary" :loading="batchSubmitting" @click="submitBatchQuestion">
+          提交已填的 {{ filledBatchCount }} 件
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="transferVisible" title="站点移交 · 在库物品整体转移" width="560px">
+      <el-alert
+        type="warning"
+        :closable="false"
+        style="margin-bottom:12px"
+        title="把本站「待入库 / 在站公开 / 待归还」的物品整体移到另一个站点。认领中、已领取、归档、丢失、作废的一律不搬。"
+      />
+      <el-form label-width="96px" label-position="left">
+        <el-form-item label="源站点">{{ selectedPointName }}</el-form-item>
+        <el-form-item label="目标站点">
+          <el-select v-model="transferForm.toPointId" placeholder="选择接收站点" style="width:100%">
+            <el-option
+              v-for="p in transferAllPoints.filter(p => p.id !== selectedPointId)"
+              :key="p.id"
+              :label="p.name"
+              :value="p.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="移交原因">
+          <el-input v-model="transferForm.reason" maxlength="200" show-word-limit placeholder="如：图书馆装修，暂并到宿舍区服务站" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="transferVisible = false">取消</el-button>
+        <el-button type="primary" :loading="transferSubmitting" @click="submitTransfer">确认移交</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="takedownDialogVisible" title="管理员下架" width="480px">
       <el-alert type="warning" :closable="false" style="margin-bottom:12px" title="仅当发现重复投放、虚假招领、实物不在站时使用。下架必须填原因，原因与你的账号会写入留档。" />
       <p>下架物品：<b>{{ currentRow?.item.title }}</b>（#{{ currentRow?.item.id }}）</p>
@@ -622,6 +705,7 @@ import { DISPUTE_TYPE_MAP, DISPUTE_VERDICT_OPTIONS, CREDIT_ITEM_LABELS, DISPOSE_
 import type { DropPoint } from '@/types'
 import { useUserStore } from '@/stores/user'
 import ChatDialog from '@/components/ChatDialog.vue'
+import LostRecordDialog from '@/components/LostRecordDialog.vue'
 
 const isPlaceholderImage = (src: string) => !src || src.includes('example.com')
 
@@ -658,7 +742,6 @@ const takedownSubmitting = ref(false)
 const takedownReason = ref('')
 const returnInLoading = ref(false)
 const lostRecoveredLoading = ref(false)
-const lostTakenLoading = ref(false)
 
 // ===== 纠纷核验（回填事实 + 可选结论：前三项当场结案，OTHER 转系统管理员） =====
 const pointDisputes = ref<any[]>([])
@@ -782,10 +865,16 @@ const intakeForm = reactive({
   perishable: 0
 })
 
-const intakeList = computed(() => inventory.value.filter(r => r.item.itemStatus === 6))
+/**
+ * 待入站 = 拾获者已经送到（待入库）+ 误领要送回 / 超期没取（待归还）。
+ * 两件事本质相同：实物还没回到站点手上，站点必须先收货再谈别的。待归还排前面，因为人在等。
+ */
+const intakeStageList = computed(() => inventory.value
+  .filter(r => r.item.itemStatus === 6 || r.item.itemStatus === 7)
+  .sort((a, b) => (a.item.itemStatus === 7 ? -1 : 1) - (b.item.itemStatus === 7 ? -1 : 1)))
 const intakeTabLabel = computed(() => {
-  const ready = intakeList.value.filter(r => r.handInStatus === 1).length
-  return ready ? `待入库 (${ready})` : '待入库'
+  const ready = intakeStageList.value.filter(r => r.item.itemStatus === 7 || r.handInStatus === 1).length
+  return ready ? `待入站 (${ready})` : '待入站'
 })
 
 const openIntakeDialog = (row: InventoryRow) => {
@@ -854,6 +943,102 @@ const submitQuestion = async () => {
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.message || '改题失败')
   } finally { questionSubmitting.value = false }
+}
+
+// ===== 批量补题：无参考答案的老物品一次补齐（没有答案，AI 判读就用不上） =====
+const noAnswerCount = ref(0)
+const batchQuestionVisible = ref(false)
+const batchSubmitting = ref(false)
+const batchRows = ref<Array<{ itemId: number; title: string; itemStatus: number; claimQuestion: string; referenceAnswer: string }>>([])
+
+const filledBatchCount = computed(() =>
+  batchRows.value.filter(r => r.claimQuestion.trim() && r.referenceAnswer.trim()).length)
+
+const loadNoAnswerCount = async () => {
+  if (!selectedPointId.value) { noAnswerCount.value = 0; return }
+  try {
+    const res = await dropPointApi.itemsWithoutAnswer(selectedPointId.value)
+    noAnswerCount.value = (res.data || []).length
+  } catch { noAnswerCount.value = 0 }
+}
+
+const openBatchQuestion = async () => {
+  if (!selectedPointId.value) { ElMessage.warning('请先选择站点'); return }
+  try {
+    const res = await dropPointApi.itemsWithoutAnswer(selectedPointId.value)
+    const rows = (res.data || []).map((r: any) => ({
+      itemId: r.item.id,
+      title: r.item.title,
+      itemStatus: r.item.itemStatus,
+      claimQuestion: r.item.claimQuestion || '',
+      referenceAnswer: r.item.referenceAnswer || ''
+    }))
+    if (!rows.length) { ElMessage.success('本站没有缺题的物品'); return }
+    batchRows.value = rows
+    batchQuestionVisible.value = true
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '加载失败')
+  }
+}
+
+const submitBatchQuestion = async () => {
+  if (!selectedPointId.value) return
+  const items = batchRows.value
+    .filter(r => r.claimQuestion.trim() && r.referenceAnswer.trim())
+    .map(r => ({ itemId: r.itemId, claimQuestion: r.claimQuestion.trim(), referenceAnswer: r.referenceAnswer.trim() }))
+  if (!items.length) { ElMessage.warning('至少填好一件再提交'); return }
+  batchSubmitting.value = true
+  try {
+    const res = await dropPointApi.batchUpdateQuestions(selectedPointId.value, items)
+    const failed = res.data?.failed || 0
+    ElMessage.success(failed ? `已补 ${res.data.updated} 件，${failed} 件未通过校验` : `已补 ${res.data?.updated || items.length} 件`)
+    batchQuestionVisible.value = false
+    await Promise.all([fetchInventory(), loadNoAnswerCount()])
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '补题失败')
+  } finally { batchSubmitting.value = false }
+}
+
+// ===== 站点移交：把在库物品整体移到另一个站点（搬迁、合并、临时借调） =====
+const transferVisible = ref(false)
+const transferSubmitting = ref(false)
+const transferForm = reactive({ toPointId: undefined as number | undefined, reason: '' })
+const transferAllPoints = ref<DropPoint[]>([])
+
+const openTransfer = async () => {
+  if (!selectedPointId.value) { ElMessage.warning('请先选择站点'); return }
+  transferForm.toPointId = undefined
+  transferForm.reason = ''
+  // 目标站点要能选到「不在我名下」的站点，所以单独取全量列表，而不是用 myPoints
+  try {
+    const res = await dropPointApi.list()
+    transferAllPoints.value = (res.data || []).filter((p: DropPoint) => p.status === 1)
+  } catch { transferAllPoints.value = myPoints.value }
+  transferVisible.value = true
+}
+
+const submitTransfer = async () => {
+  if (!selectedPointId.value) return
+  if (!transferForm.toPointId) { ElMessage.warning('请选择目标站点'); return }
+  try {
+    await ElMessageBox.confirm(
+      `确认把「${selectedPointName.value}」的在库物品整体移交到所选站点？移交后本站不再保留这些物品，拾获者与新站点都会收到通知。`,
+      '确认站点移交',
+      { confirmButtonText: '确认移交', cancelButtonText: '再想想', type: 'warning' }
+    )
+  } catch { return }
+  transferSubmitting.value = true
+  try {
+    const res = await dropPointApi.transferItems(selectedPointId.value, {
+      toPointId: transferForm.toPointId,
+      reason: transferForm.reason.trim() || undefined
+    })
+    ElMessage.success(`已移交 ${res.data?.count || 0} 件物品`)
+    transferVisible.value = false
+    fetchAll(); loadNoAnswerCount()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '移交失败')
+  } finally { transferSubmitting.value = false }
 }
 
 // ===== 待审认领：答案核对与通过/驳回都在点位做 =====
@@ -953,6 +1138,13 @@ const submitCameraApply = async () => {
 
 const formatTime = (t: string) => t ? t.replace('T', ' ').slice(0, 16) : '-'
 
+/** 已送到点位后过了几天：≥3 天标红（满 30 天定时任务会作废） */
+const waitDays = (row: any) => {
+  if (!row || !row.handInAt) return 0
+  const ms = Date.now() - new Date(row.handInAt).getTime()
+  return ms > 0 ? Math.floor(ms / 86400000) : 0
+}
+
 const categories = ['电子产品', '证件卡类', '钥匙', '书籍资料', '衣物', '饰品', '生活用品', '其他']
 
 const WARRANTY_DAYS = 7
@@ -976,7 +1168,7 @@ const isArchived = (row: InventoryRow) => {
 }
 
 const stats = computed(() => {
-  const s = { intakeReady: 0, notDelivered: 0, onSite: 0, claiming: 0, checked: 0, lost: 0 }
+  const s = { intakeReady: 0, notDelivered: 0, onSite: 0, claiming: 0, checked: 0, lost: 0, returning: 0 }
   inventory.value.forEach(r => {
     const st = r.item.itemStatus
     // 丢失 = 实物已不在站：只计入丢失数，不参与在站统计
@@ -986,8 +1178,10 @@ const stats = computed(() => {
       else s.notDelivered++
     }
     if (st === 2) s.claiming++
-    // 在站实物 = 此刻还在站点的件：公开 + 认领中 + 待归还
-    if (st === 1 || st === 2 || st === 7) s.onSite++
+    // 待归还：物品在误领人手上，不算「在站」，单独计进「待入站」
+    if (st === 7) s.returning++
+    // 在站实物 = 此刻确实躺在站点货架上的件：公开 + 认领中
+    if (st === 1 || st === 2) s.onSite++
     if (r.handInStatus === 2) s.checked++
   })
   return s
@@ -1000,8 +1194,9 @@ const selectedPointName = computed(() =>
 const activeList = computed(() => {
   return inventory.value.filter(r => {
     if (isArchived(r)) return false
-    // 丢失件不在站，单独进「丢失物品」页签
+    // 丢失件不在站，单独进「丢失物品」页签；待归还件在「待入站」页签收货
     if (r.item.itemStatus === 8) return false
+    if (r.item.itemStatus === 7) return false
     if (filter.value.keyword) {
       const k = filter.value.keyword.toLowerCase()
       const hay = `${r.item.title} ${r.item.description || ''} ${r.item.foundLocation || ''}`.toLowerCase()
@@ -1013,7 +1208,6 @@ const activeList = computed(() => {
       if (filter.value.biz === 'pending' && st !== 6) return false
       if (filter.value.biz === 'placed' && !(st === 1 || st === 2)) return false
       if (filter.value.biz === 'picked' && !(st === 3 && withinWarranty(r))) return false
-      if (filter.value.biz === 'returning' && st !== 7) return false
       if (filter.value.biz === 'checking' && r.handInStatus !== 1) return false
       if (filter.value.biz === 'checked' && r.handInStatus !== 2) return false
     }
@@ -1086,7 +1280,7 @@ const fetchArchive = async () => {
   } finally { archiveLoading.value = false }
 }
 
-const fetchAll = () => { fetchInventory(); fetchArchive(); fetchPointClaims() }
+const fetchAll = () => { fetchInventory(); fetchArchive(); fetchPointClaims(); loadNoAnswerCount() }
 
 const openCheckDialog = (row: InventoryRow) => { currentRow.value = row; checkNote.value = ''; checkDialogVisible.value = true }
 const handleCheck = async () => {
@@ -1144,17 +1338,12 @@ const handleLostRecovered = async (row: InventoryRow) => {
   } finally { lostRecoveredLoading.value = false }
 }
 
-/** 失主已取走：找回之后的最后一步，登记完这件就等系统归档 */
-const handleLostTaken = async (row: InventoryRow) => {
-  if (lostTakenLoading.value) return
-  lostTakenLoading.value = true
-  try {
-    await dropPointApi.lostTaken(row.item.id)
-    ElMessage.success('已登记失主取走')
-    fetchAll()
-  } catch (e: any) {
-    ElMessage.error(e?.response?.data?.message || '登记失败')
-  } finally { lostTakenLoading.value = false }
+/** 失主已取走：找回之后的最后一步，在档案里登记取走人（+1 结算给真正来拿的人） */
+const archiveVisible = ref(false)
+const archiveItemId = ref<number | null>(null)
+const openArchive = (row: InventoryRow) => {
+  archiveItemId.value = row.item.id
+  archiveVisible.value = true
 }
 
 /** 系统管理员视角：本页只核事实，积分处置回管理工作台执行（无需回滚的也在那里点确定结案） */
@@ -1198,6 +1387,7 @@ onMounted(async () => { await fetchMyPoints(); fetchAll(); fetchPointDisputes();
 .verdict-group :deep(.el-radio) { height: auto; margin-right: 0; white-space: normal; line-height: 1.5; }
 .check-note { font-size: 12px; color: #6b7c73; line-height: 1.5; margin-top: 4px; }
 .warn-text { color: #a0601f; }
+.hint-danger { font-size: 12px; color: #c45656; margin-top: 2px; }
 .danger-text { color: #c45656; }
 .conf-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .reason-line { font-size: 11px; color: #8a9a91; line-height: 1.5; margin-top: 2px; }

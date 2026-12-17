@@ -1,10 +1,12 @@
 package com.school.lostfound.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.school.lostfound.dto.BatchQuestionRequest;
 import com.school.lostfound.dto.CheckRequest;
 import com.school.lostfound.dto.DropPointRequest;
 import com.school.lostfound.dto.ItemIntakeRequest;
 import com.school.lostfound.dto.ItemQuestionRequest;
+import com.school.lostfound.dto.LostTakenRequest;
 import com.school.lostfound.entity.ClaimApply;
 import com.school.lostfound.entity.Dispute;
 import com.school.lostfound.entity.DropPoint;
@@ -24,6 +26,7 @@ import com.school.lostfound.mapper.SiteLiabilityMapper;
 import com.school.lostfound.mapper.UserMapper;
 import com.school.lostfound.service.CreditService;
 import com.school.lostfound.service.DropPointService;
+import com.school.lostfound.service.LostRecordService;
 import com.school.lostfound.service.MessageService;
 import com.school.lostfound.vo.ClaimApplyVO;
 import com.school.lostfound.vo.DropPointVO;
@@ -61,6 +64,8 @@ public class DropPointServiceImpl implements DropPointService {
     private final SiteLiabilityMapper siteLiabilityMapper;
     private final CreditService creditService;
     private final MessageService messageService;
+    private final LostRecordService lostRecordService;
+    private final com.school.lostfound.mapper.LostRecordMapper lostRecordMapper;
 
     @Override
     public List<DropPointVO> listAll() {
@@ -363,6 +368,7 @@ public class DropPointServiceImpl implements DropPointService {
         notifyLossTerminated(item, "丢失件已找回 · 请线下联系站点",
                 "物品「" + item.getTitle() + "」已由「" + dropPoint.getName()
                         + "」找回。你不需要在系统里重新申请，直接联系站点约定时间取回即可。");
+        lostRecordService.onRecovered(itemId, operatorId);
         log.info("丢失件标记找回（线下自取）：itemId={}, dropPointId={}, operator={}", itemId, dropPointId, operatorId);
         return "RECOVERED";
     }
@@ -392,13 +398,14 @@ public class DropPointServiceImpl implements DropPointService {
         notifyLossTerminated(item, "丢失件已确认丢失 · 本单结束",
                 "物品「" + item.getTitle() + "」经「" + dropPoint.getName()
                         + "」核查确认未能找回，已归档结束。你此次认领已终止，不影响你的诚信分；若后续有人送回，站点会另行通知。");
+        lostRecordService.onClosed(itemId, operatorId, "ARCHIVED", "点位核实确认找不回，物品归档");
         log.info("丢失件确认丢失归档：itemId={}, dropPointId={}, operator={}", itemId, dropPointId, operatorId);
         return "ARCHIVED";
     }
 
     @Override
     @Transactional
-    public String lostTaken(Long itemId, Long operatorId) {
+    public String lostTaken(Long itemId, Long operatorId, LostTakenRequest request) {
         FoundItem item = foundItemMapper.selectById(itemId);
         if (item == null) {
             throw new BusinessException(404, "物品不存在");
@@ -424,6 +431,23 @@ public class DropPointServiceImpl implements DropPointService {
             }
         }
 
+        // 现场登记的实际取走人：指定了平台用户，就把认领 +1 结算给他；
+        // 没指定才退回「因丢失被终止的那条申请」的认领人。
+        Long takerUserId = request == null ? null : request.getTakerUserId();
+        String takerName = request == null || isBlank(request.getTakerName())
+                ? null : request.getTakerName().trim();
+        String handoverNote = request == null || isBlank(request.getHandoverNote())
+                ? null : request.getHandoverNote().trim();
+        if (takerUserId != null) {
+            User taker = userMapper.selectById(takerUserId);
+            if (taker == null) {
+                throw new BusinessException(400, "登记的取走人账号不存在");
+            }
+            if (takerName == null) {
+                takerName = isBlank(taker.getRealName()) ? taker.getUsername() : taker.getRealName();
+            }
+        }
+
         LocalDateTime now = LocalDateTime.now();
         foundItemMapper.update(null,
                 new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<FoundItem>()
@@ -439,32 +463,54 @@ public class DropPointServiceImpl implements DropPointService {
                     "丢失件找回并交给失主（拾获者）", operatorId);
         }
 
-        // 认领 +1 只给「没拿过跑空补偿」的那位：一条申请只结算一次，不能既拿补偿又拿成交分
-        // 交付对象只认「因丢失被终止」的那条申请：末尾那条可能只是最近被驳回的路人
+        // 认领 +1 只给真正把东西拿走的那一位：一条申请只结算一次，不能既拿跑空补偿又拿成交分
         ClaimApply lastApply = lostTerminatedApplyOfItem(itemId);
-        if (lastApply != null && lastApply.getClaimerId() != null) {
-            boolean compensated = creditService.hasCredit(lastApply.getClaimerId(), itemId, "LOST_VISIT");
-            boolean proxyReviewed = lastApply.getReviewedByAdmin() != null
+        Long awardUserId = takerUserId != null ? takerUserId
+                : (lastApply == null ? null : lastApply.getClaimerId());
+        boolean awardOnTerminatedApply = lastApply != null && awardUserId != null
+                && awardUserId.equals(lastApply.getClaimerId());
+        if (awardUserId != null) {
+            boolean compensated = creditService.hasCredit(awardUserId, itemId, "LOST_VISIT");
+            // 管理员代审过的单不重复结算（避免自己给自己发分）
+            boolean proxyReviewed = awardOnTerminatedApply && lastApply.getReviewedByAdmin() != null
                     && lastApply.getReviewedByAdmin() == 1;
             if (!compensated && !proxyReviewed) {
-                creditService.issueCreditOnce(lastApply.getClaimerId(), 1, "PICKUP_ISSUE",
-                        itemId, lastApply.getId(), "丢失件找回后取回（认领者）", operatorId);
+                creditService.issueCreditOnce(awardUserId, 1, "PICKUP_ISSUE", itemId,
+                        awardOnTerminatedApply ? lastApply.getId() : null,
+                        takerUserId != null ? "丢失件找回后取回（现场登记的失主）" : "丢失件找回后取回（认领者）",
+                        operatorId);
             }
-            messageService.push(lastApply.getClaimerId(), "物品已取走 · 这一单结束",
+            messageService.push(awardUserId, "物品已取走 · 这一单结束",
                     "「" + item.getTitle() + "」已由站点确认交付，取走时间与经办人已记账。"
                             + (compensated
                             ? "你此前已收到跑空补偿 +1，按「一件只结算一次」不再重复发分。"
+                            : proxyReviewed
+                            ? "该单为管理员代审，按规则不重复结算认领分。"
                             : "本次认领 +1 已计入你的诚信分。"),
+                    "RETURN", item.getId(), awardOnTerminatedApply ? lastApply.getId() : null);
+        }
+
+        // 被终止的申请人如果不是这次来取的人，也要给结果，别让他一直等
+        if (lastApply != null && lastApply.getClaimerId() != null
+                && !lastApply.getClaimerId().equals(awardUserId)) {
+            messageService.push(lastApply.getClaimerId(), "物品已由他人取走 · 本单结束",
+                    "「" + item.getTitle() + "」已由站点现场核对证件后交给登记的失主，本次取走不计入你的认领，"
+                            + "你的诚信分不受影响。如你仍认为物品属于你，可在「我的认领」对该件发起申诉。",
                     "RETURN", item.getId(), lastApply.getId());
         }
 
         if (publisherId != null && !publisherId.equals(operatorId)) {
             messageService.push(publisherId, "丢失件已交付失主 · 拾获奖励已结算",
-                    "「" + item.getTitle() + "」已由站点确认交给失主，取走时间与经办人已记账，这一单到此结束。"
+                    "「" + item.getTitle() + "」已由站点确认交给失主"
+                            + (takerName == null ? "" : "（取走人：" + takerName + "）")
+                            + "，取走时间与经办人已记账，这一单到此结束。"
                             + "拾获奖励 +3 按「一件只结算一次」发放，不重复计分。",
                     "RETURN", item.getId(), null);
         }
-        log.info("丢失件取走登记：itemId={}, operator={}", itemId, operatorId);
+
+        lostRecordService.onTaken(itemId, operatorId, takerUserId, takerName, handoverNote);
+        log.info("丢失件取走登记：itemId={}, takerUserId={}, takerName={}, operator={}",
+                itemId, takerUserId, takerName, operatorId);
         return "TAKEN";
     }
 
@@ -713,6 +759,13 @@ public class DropPointServiceImpl implements DropPointService {
         }
 
         String st = state == null || state.isBlank() ? "all" : state.trim().toLowerCase();
+        // 丢失档案：清单上直接显示失主、通知次数、取走人，不用点开才知道
+        Map<Long, com.school.lostfound.entity.LostRecord> recordMap = new java.util.HashMap<>();
+        for (com.school.lostfound.entity.LostRecord r : lostRecordMapper.selectList(
+                new LambdaQueryWrapper<com.school.lostfound.entity.LostRecord>()
+                        .in(com.school.lostfound.entity.LostRecord::getItemId, itemIds))) {
+            recordMap.put(r.getItemId(), r);
+        }
         List<LostItemVO> out = new java.util.ArrayList<>();
         for (FoundItem item : items) {
             boolean recovered = item.getLostRecoveredAt() != null;
@@ -757,6 +810,18 @@ public class DropPointServiceImpl implements DropPointService {
             if (liability != null) {
                 vo.setLiabilityId(liability.getId());
                 vo.setLiabilityStatus(liability.getStatus());
+            }
+            com.school.lostfound.entity.LostRecord record = recordMap.get(item.getId());
+            if (record != null) {
+                vo.setRecordId(record.getId());
+                vo.setOwnerUserId(record.getOwnerUserId());
+                vo.setOwnerName(record.getOwnerName() != null ? record.getOwnerName()
+                        : userNames.get(record.getOwnerUserId()));
+                vo.setOwnerPhone(record.getOwnerPhone());
+                vo.setContactChannel(record.getContactChannel());
+                vo.setNotifyCount(record.getNotifyCount());
+                vo.setTakerName(record.getTakerName());
+                vo.setCloseType(record.getCloseType());
             }
             out.add(vo);
         }
@@ -970,6 +1035,195 @@ public class DropPointServiceImpl implements DropPointService {
         item.setReferenceAnswer(answer);
         foundItemMapper.updateById(item);
         log.info("改题：itemId={}, pointId={}, operator={}", itemId, dropPointId, operatorId);
+    }
+
+    @Override
+    public List<InventoryItemVO> listItemsWithoutAnswer(Long dropPointId, Long operatorId) {
+        assertPointOperator(dropPointId, operatorId);
+
+        // 只捞在站的两类：6 待入库、1 公开。其它状态补题没有意义（已领取的不再答题）
+        List<FoundItem> items = foundItemMapper.selectList(new LambdaQueryWrapper<FoundItem>()
+                .eq(FoundItem::getDropPointId, dropPointId)
+                .in(FoundItem::getItemStatus,
+                        ItemStatus.PENDING_PLACEMENT.getCode(),
+                        ItemStatus.PUBLIC.getCode())
+                .orderByAsc(FoundItem::getItemStatus)
+                .orderByDesc(FoundItem::getPublishedAt));
+        List<FoundItem> missing = items.stream()
+                .filter(i -> isBlank(i.getClaimQuestion()) || isBlank(i.getReferenceAnswer()))
+                .toList();
+        if (missing.isEmpty()) {
+            return List.of();
+        }
+
+        List<Long> itemIds = missing.stream().map(FoundItem::getId).toList();
+        Map<Long, HandInLog> logMap = handInLogMapper.selectList(new LambdaQueryWrapper<HandInLog>()
+                        .in(HandInLog::getItemId, itemIds)).stream()
+                .collect(Collectors.toMap(HandInLog::getItemId, l -> l, (a, b) -> a));
+        List<Long> founderIds = missing.stream()
+                .map(i -> i.getActualFounderId() != null ? i.getActualFounderId() : i.getFounderId())
+                .filter(Objects::nonNull).distinct().toList();
+        Map<Long, String> founderNames = founderIds.isEmpty() ? Map.of()
+                : userMapper.selectBatchIds(founderIds).stream()
+                        .collect(Collectors.toMap(User::getId,
+                                u -> u.getRealName() == null ? "" : u.getRealName(), (a, b) -> a));
+
+        return missing.stream().map(i -> {
+            InventoryItemVO vo = new InventoryItemVO();
+            vo.setItem(i);
+            HandInLog hl = logMap.get(i.getId());
+            vo.setHandInStatus(hl == null ? 0 : hl.getHandInStatus());
+            if (hl != null) {
+                vo.setHandInAt(hl.getHandedInAt());
+                vo.setCheckedAt(hl.getCheckedAt());
+                vo.setCheckNote(hl.getCheckNote());
+                vo.setCreditIssued(hl.getCreditIssued());
+            }
+            Long fid = i.getActualFounderId() != null ? i.getActualFounderId() : i.getFounderId();
+            vo.setFounderName(founderNames.get(fid));
+            return vo;
+        }).collect(Collectors.toList());
+    }
+
+    @Override
+    @Transactional
+    public Map<String, Object> batchUpdateQuestions(Long dropPointId, BatchQuestionRequest request,
+                                                    Long operatorId) {
+        getDropPointOrThrow(dropPointId);
+        assertPointOperator(dropPointId, operatorId);
+
+        List<BatchQuestionRequest.Row> rows = request == null || request.getItems() == null
+                ? List.of() : request.getItems();
+        if (rows.isEmpty()) {
+            throw new BusinessException(400, "没有要补题的物品");
+        }
+        if (rows.size() > 50) {
+            throw new BusinessException(400, "一次最多补 50 件，多了容易点错");
+        }
+
+        int updated = 0;
+        List<Map<String, Object>> failures = new java.util.ArrayList<>();
+        for (BatchQuestionRequest.Row row : rows) {
+            String reason = null;
+            FoundItem item = row.getItemId() == null ? null : foundItemMapper.selectById(row.getItemId());
+            if (row.getItemId() == null) {
+                reason = "缺少物品ID";
+            } else if (item == null) {
+                reason = "物品不存在";
+            } else if (!dropPointId.equals(item.getDropPointId())) {
+                reason = "物品不属于本站点";
+            } else if (!item.getItemStatus().equals(ItemStatus.PENDING_PLACEMENT.getCode())
+                    && !item.getItemStatus().equals(ItemStatus.PUBLIC.getCode())) {
+                reason = "当前状态不需要补题（只有待入库/在站公开可补）";
+            } else if (isBlank(row.getClaimQuestion()) || isBlank(row.getReferenceAnswer())) {
+                reason = "问题或答案为空";
+            } else if (row.getClaimQuestion().trim().length() > 500) {
+                reason = "问题超过 500 字";
+            } else if (row.getReferenceAnswer().trim().length() > 5000) {
+                reason = "参考答案超过 5000 字";
+            } else if (item.getItemStatus().equals(ItemStatus.PUBLIC.getCode())
+                    && claimApplyMapper.selectCount(new LambdaQueryWrapper<ClaimApply>()
+                    .eq(ClaimApply::getItemId, item.getId())
+                    .eq(ClaimApply::getApplyStatus, ClaimStatus.PENDING.getCode())) > 0) {
+                reason = "还有待审申请，先审完再补题";
+            }
+
+            if (reason == null) {
+                item.setClaimQuestion(row.getClaimQuestion().trim());
+                item.setReferenceAnswer(row.getReferenceAnswer().trim());
+                foundItemMapper.updateById(item);
+                updated++;
+            } else {
+                Map<String, Object> f = new java.util.HashMap<>();
+                f.put("itemId", row.getItemId());
+                f.put("reason", reason);
+                failures.add(f);
+            }
+        }
+
+        Map<String, Object> result = new java.util.HashMap<>();
+        result.put("updated", updated);
+        result.put("failed", failures.size());
+        result.put("failures", failures);
+        log.info("批量补题：pointId={}, updated={}, failed={}, operator={}",
+                dropPointId, updated, failures.size(), operatorId);
+        return result;
+    }
+
+    @Override
+    @Transactional
+    public Map<String, Object> transferItems(Long fromPointId, Long toPointId, String reason, Long operatorId) {
+        DropPoint from = getDropPointOrThrow(fromPointId);
+        DropPoint to = getDropPointOrThrow(toPointId);
+        if (fromPointId.equals(toPointId)) {
+            throw new BusinessException(400, "源站点和目标站点不能是同一个");
+        }
+        // 移交是「整站搬东西」，只允许源站点负责人本人或系统管理员发起
+        assertPointOperator(fromPointId, operatorId);
+
+        // 只搬还在站里的：6 待入库 / 1 公开 / 7 待归还。
+        // 认领中(2)、已领取(3)、归档(4)、超期(5)、丢失(8)、作废(0) 一律不搬 ——
+        // 这些要么有人正在走流程，要么已经结案，搬走会把别人的单子弄断。
+        List<FoundItem> items = foundItemMapper.selectList(new LambdaQueryWrapper<FoundItem>()
+                .eq(FoundItem::getDropPointId, fromPointId)
+                .in(FoundItem::getItemStatus,
+                        ItemStatus.PENDING_PLACEMENT.getCode(),
+                        ItemStatus.PUBLIC.getCode(),
+                        ItemStatus.RETURNING.getCode())
+                .orderByAsc(FoundItem::getId));
+        if (items.isEmpty()) {
+            throw new BusinessException(409, "源站点没有可移交的在库物品");
+        }
+
+        String note = isBlank(reason) ? "站点合并/移交" : reason.trim();
+        List<Map<String, Object>> moved = new java.util.ArrayList<>();
+        for (FoundItem item : items) {
+            item.setDropPointId(toPointId);
+            foundItemMapper.updateById(item);
+
+            // 送交记录跟着走：hand_in_log.drop_point_id 记的是「东西现在在哪个站」
+            HandInLog handInLog = handInLogMapper.selectOne(new LambdaQueryWrapper<HandInLog>()
+                    .eq(HandInLog::getItemId, item.getId()));
+            if (handInLog != null) {
+                handInLog.setDropPointId(toPointId);
+                handInLogMapper.updateById(handInLog);
+            }
+
+            // 拾获者要知道东西换地方了，否则照老站点去问会跑空
+            Long founderId = item.getActualFounderId() != null ? item.getActualFounderId() : item.getFounderId();
+            if (founderId != null && !founderId.equals(operatorId)) {
+                messageService.push(founderId, "你的招领物品已转到其他站点",
+                        "你送交的「" + item.getTitle() + "」已从「" + from.getName() + "」移交到「"
+                                + to.getName() + "」（" + note + "）。后续认领与取件都在新站点办理。",
+                        "POINT_TRANSFER", item.getId(), null);
+            }
+
+            Map<String, Object> row = new java.util.HashMap<>();
+            row.put("itemId", item.getId());
+            row.put("title", item.getTitle());
+            moved.add(row);
+        }
+
+        // 接收站点要提前知道「今天会多出 N 件」，不然盘库对不上
+        if (to.getAdminId() != null) {
+            messageService.push(to.getAdminId(), "有 " + items.size() + " 件物品转入你负责的站点",
+                    "「" + from.getName() + "」移交了 " + items.size() + " 件在库物品过来（" + note
+                            + "）。请在工作台核对实物与清单是否一致。",
+                    "POINT_TRANSFER", null, null);
+        }
+
+        log.info("点位移交：from={}, to={}, items={}, operator={}, reason={}",
+                fromPointId, toPointId, items.size(), operatorId, note);
+
+        Map<String, Object> result = new java.util.HashMap<>();
+        result.put("count", items.size());
+        result.put("items", moved);
+        result.put("transferredAt", LocalDateTime.now());
+        return result;
+    }
+
+    private boolean isBlank(String s) {
+        return s == null || s.trim().isEmpty();
     }
 
     /** 每周最多公开 3 条：统计真正进过公开池的物品（含作废，防「入库→作废→再发」绕额度） */

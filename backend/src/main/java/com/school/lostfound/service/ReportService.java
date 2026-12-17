@@ -14,4 +14,9 @@ public interface ReportService {
     void handle(Long id, ReportHandleRequest request, Long operatorId);
 
     IPage<ReportVO> listMy(Long reporterId, int page, int size);
+
+    /**
+     * 举报处置时限催办：待处理满 24 小时提醒系统管理员，单条最多 3 次。返回本次催办条数。
+     */
+    int escalateUnhandledReports();
 }

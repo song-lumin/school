@@ -41,4 +41,10 @@ public interface ClaimService {
 
     /** 每日清理残留的锁定申请：按物品状态与驳回次数各归各位，返回处理的申请条数 */
     int releaseStaleLocks();
+
+    /**
+     * 审核时限催办：待审申请超过 24 小时，第一次提醒点位负责人，之后升级提醒系统管理员。
+     * 单笔最多催 3 次，避免刷屏；返回本次催办的申请条数。
+     */
+    int escalatePendingReviews();
 }

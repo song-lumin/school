@@ -156,9 +156,9 @@ export const dropPointApi = {
     return request.put<any, ApiResponse<string>>(`/drop-points/${id}/items/${itemId}/lost-confirm`)
   },
 
-  /** 失主已取走：找回之后的最后一步，奖励按件只结算一次，满 7 天自动归档 */
-  lostTaken(itemId: number | string) {
-    return request.put<any, ApiResponse<string>>(`/drop-points/lost/${itemId}/taken`)
+  /** 失主已取走：找回之后的最后一步，登记实际取走人与交付说明，奖励按件只结算一次 */
+  lostTaken(itemId: number | string, data?: { takerUserId?: number | null; takerName?: string; handoverNote?: string }) {
+    return request.put<any, ApiResponse<string>>(`/drop-points/lost/${itemId}/taken`, data || {})
   },
 
   /** 丢失管理清单：all / pending(未找回) / recovered(已找回) / closed(已确认丢失) */
@@ -181,6 +181,24 @@ export const dropPointApi = {
   /** 督办处置完成（站点已说明保管经过、完成赔偿或整改） */
   resolveSiteLiability(id: number | string, description?: string) {
     return request.put<any, ApiResponse<void>>(`/drop-points/site-liabilities/${id}/resolve`, { description })
+  },
+
+  /** 无参考答案的在库物品：批量补题入口的清单（待入库 + 在站公开） */
+  itemsWithoutAnswer(id: number | string) {
+    return request.get<any, ApiResponse<any[]>>(`/drop-points/${id}/items/no-answer`)
+  },
+
+  /** 批量补题：一次提交多条 {itemId, claimQuestion, referenceAnswer}，坏行跳过并回报原因 */
+  batchUpdateQuestions(
+    id: number | string,
+    items: Array<{ itemId: number; claimQuestion: string; referenceAnswer: string }>
+  ) {
+    return request.post<any, ApiResponse<any>>(`/drop-points/${id}/items/batch-question`, { items })
+  },
+
+  /** 点位移交：把源站点在库物品整体移交到另一个站点 */
+  transferItems(id: number | string, data: { toPointId: number; reason?: string }) {
+    return request.post<any, ApiResponse<any>>(`/drop-points/${id}/transfer`, data)
   }
 }
 
@@ -270,7 +288,7 @@ export const lostNoticeApi = {
     const formData = new FormData()
     formData.append('image', file)
     if (category) formData.append('category', category)
-    return request.post<any, ApiResponse<Array<{ item: FoundItem; similarity: number }>>>(
+    return request.post<any, ApiResponse<Array<{ item: FoundItem; similarity: number; distance: number }>>>(
       '/lost-notices/search-by-image', formData, { headers: { 'Content-Type': 'multipart/form-data' } }
     )
   },
@@ -488,6 +506,46 @@ export const dropPointAdminApi = {
 
   delete(id: number | string) {
     return request.delete<any, ApiResponse<void>>(`/drop-points/${id}`)
+  }
+}
+
+/** 丢失档案：判丢时自动开档，这里查、补录失主、按档案再通知、登记取走 */
+export const lostRecordApi = {
+  get(itemId: number | string) {
+    return request.get<any, ApiResponse<any>>(`/lost-records/${itemId}`)
+  },
+
+  update(itemId: number | string, data: {
+    ownerUserId?: number | null
+    ownerName?: string | null
+    ownerPhone?: string | null
+    contactChannel?: string
+    ownerNote?: string | null
+  }) {
+    return request.put<any, ApiResponse<any>>(`/lost-records/${itemId}`, data)
+  },
+
+  notify(itemId: number | string) {
+    return request.post<any, ApiResponse<any>>(`/lost-records/${itemId}/notify`)
+  },
+
+  /** 失主候选搜索：按用户名 / 姓名 */
+  searchOwners(keyword: string) {
+    return request.get<any, ApiResponse<any[]>>('/lost-records/owners', { params: { keyword } })
+  },
+
+  /** 我的丢失：我作为失主的全部档案 */
+  mine() {
+    return request.get<any, ApiResponse<any[]>>('/lost-records/mine')
+  },
+
+  /** 失主自己补录丢失经过（只有本人名下档案可写） */
+  updateSelf(itemId: number | string, data: {
+    selfLostAt?: string | null
+    selfLostPlace?: string | null
+    selfLostDesc?: string | null
+  }) {
+    return request.put<any, ApiResponse<any>>(`/lost-records/${itemId}/self`, data)
   }
 }
 

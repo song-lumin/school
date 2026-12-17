@@ -80,6 +80,12 @@ public class FoundItem {
     /** 判丢满 3 天催办时间：非空表示已提醒过站点，不重复打扰 */
     private LocalDateTime lostRemindAt;
 
+    /** 转入「待归还」的时间：14 天提醒、30 天作废都按这个时间起算 */
+    private LocalDateTime returningAt;
+
+    /** 待归还满 14 天的催办时间：非空表示已催过点位，不重复打扰 */
+    private LocalDateTime returningRemindAt;
+
     /** 系统自动归档时间（满 30 天 / 取走后 7 天） */
     private LocalDateTime autoArchivedAt;
 

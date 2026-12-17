@@ -60,7 +60,7 @@ services:
       OLLAMA_MODEL: "${OLLAMA_MODEL:-qwen2.5:3b-instruct}"
       AI_CONFIDENCE_API_KEY: "${AI_CONFIDENCE_API_KEY:-}"
       # 首次请求要把模型读进内存（实测 13 秒），之后每次 3-5 秒；给 25 秒避免误降级
-      AI_CONFIDENCE_TIMEOUT_MS: "${AI_CONFIDENCE_TIMEOUT_MS:-25000}"
+      AI_CONFIDENCE_TIMEOUT_MS: "${AI_CONFIDENCE_TIMEOUT_MS:-12000}"
       AI_CONFIDENCE_DOUBLE_CHECK: "${AI_CONFIDENCE_DOUBLE_CHECK:-false}"
     extra_hosts:
       - "host.docker.internal:host-gateway"

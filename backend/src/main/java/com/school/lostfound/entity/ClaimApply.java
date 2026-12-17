@@ -50,6 +50,18 @@ public class ClaimApply {
 
     private Integer creditRollback;
 
+    /** 审核 SLA 催办次数（待审超 24h 提醒点位、超 48h 升级管理员，单笔最多 3 次） */
+    private Integer reviewRemindCount;
+
+    /** 最近一次审核催办时间 */
+    private LocalDateTime reviewRemindedAt;
+
+    /** 认领人现场取消认领的次数（同一物品累计满 2 次锁 24 小时，防恶意占坑） */
+    private Integer cancelCount;
+
+    /** 取消满 2 次后的锁定截止时间，为空表示未锁定 */
+    private LocalDateTime cancelLockedUntil;
+
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createdAt;
 

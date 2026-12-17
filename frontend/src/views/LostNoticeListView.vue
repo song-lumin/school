@@ -13,7 +13,7 @@
       <div class="image-search-head">
         <div>
           <h2>用图片寻找相似物品</h2>
-          <p>基于已登记物品照片的视觉相似度排序，不是物品语义识别</p>
+          <p>用已登记照片做 64 位指纹比对：差 ≤18 位（约 72% 一致）才算像，纯色图与截图不会被硬判成相似</p>
         </div>
         <el-select v-model="imageCategory" clearable placeholder="全部分类" class="image-category">
           <el-option v-for="category in ITEM_CATEGORIES" :key="category" :label="category" :value="category" />
@@ -29,10 +29,12 @@
           <el-image v-if="result.item.images?.[0]" :src="result.item.images[0]" fit="cover" />
           <div v-else class="image-result-placeholder"><el-icon><Box /></el-icon></div>
           <span class="image-result-copy"><strong>{{ result.item.title }}</strong><small>{{ result.item.foundLocation }}</small></span>
-          <el-tag size="small" type="success">相似 {{ result.similarity }}%</el-tag>
+          <el-tag size="small" :type="result.distance <= 10 ? 'success' : 'info'">
+            距离 {{ result.distance }} 位 · {{ result.similarity }}%
+          </el-tag>
         </button>
       </div>
-      <el-empty v-else-if="imageSearched" description="没有找到足够相似的图片" :image-size="52" />
+      <el-empty v-else-if="imageSearched" description="没有找到足够相似的在库物品，换一张主体清楚、背景干净的照片再试" :image-size="52" />
     </el-card>
     <div class="filter-bar">
       <div class="filter-search">
@@ -172,7 +174,7 @@ const imageCategory = ref('')
 const imageSearching = ref(false)
 const imageSearched = ref(false)
 const selectedImageName = ref('')
-const imageResults = ref<Array<{ item: import('@/types').FoundItem; similarity: number }>>([])
+const imageResults = ref<Array<{ item: import('@/types').FoundItem; similarity: number; distance: number }>>([])
 
 const queryForm = reactive({
   keyword: '',
