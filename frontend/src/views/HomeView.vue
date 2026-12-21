@@ -157,7 +157,7 @@ const isPlaceholderImage = (src: string) => src.includes('example.com')
 onMounted(async () => {
   const [itemsRes, noticesRes] = await Promise.allSettled([
     foundItemApi.list({ itemStatus: 1, page: 1, size: 6 }),
-    lostNoticeApi.list({ status: 1, page: 1, size: 4 })
+    lostNoticeApi.list({ status: 0, page: 1, size: 6 })
   ])
   if (itemsRes.status === 'fulfilled') {
     latestItems.value = itemsRes.value.data.records
@@ -211,13 +211,14 @@ onMounted(async () => {
 .section-heading p { margin-top: 5px; color: #84918b; font-size: 13px; }
 .section-heading .el-button { gap: 4px; }
 .item-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 17px; align-items: start; }
-.found-card { display: block; overflow: hidden; padding: 0; border: 0; background: #fff; color: inherit; text-align: left; cursor: pointer; transition: transform .18s ease, box-shadow .18s ease; }
+.found-card { display: block; width: 100%; box-sizing: border-box; overflow: hidden; padding: 0; border: 0; background: #fff; color: inherit; text-align: left; cursor: pointer; transition: transform .18s ease, box-shadow .18s ease; }
 .found-card:hover { transform: translateY(-3px); box-shadow: 0 10px 24px rgb(33 64 48 / 10%); }
 .found-card:focus-visible { outline: 3px solid #26745c; outline-offset: 3px; }
 .found-visual { position: relative; display: grid; place-items: center; height: 188px; overflow: hidden; }
 .found-card-1 .found-visual { height: 228px; }
 .found-card-2 .found-visual { height: 166px; }
-.found-visual .el-image, .found-visual :deep(.el-image__inner) { width: 100%; height: 100%; }
+.found-visual > .el-image { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.found-visual > .el-image :deep(.el-image__inner) { display: block; width: 100%; height: 100%; object-fit: cover; }
 .visual-fallback { display: grid; place-items: center; width: 100%; height: 100%; color: rgb(255 255 255 / 82%); }
 .visual-fallback .el-icon { font-size: 50px; }
 .visual-green { background: #81a78e; }

@@ -31,7 +31,8 @@ spring:
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    # 生产不开 SQL 打印：每条 SQL 同步写 stdout 会拖慢请求，也让日志刷屏
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
   global-config:
     db-config:
       id-type: auto
@@ -53,9 +54,26 @@ file:
 server:
   port: 8080
 
-debug: true
+# 置信度 AI 判读（默认本地 Ollama，零成本；也可切 OpenAI 兼容云 API）。默认关闭：没有任何模型时按规则算法估分，认领照常可用
+ai:
+  confidence:
+    enabled: ${AI_CONFIDENCE_ENABLED:false}
+    # ollama = 本地模型；openai = 任何 OpenAI 兼容接口（智谱 GLM-4-Flash / 硅基流动 / DeepSeek …）
+    provider: ${AI_CONFIDENCE_PROVIDER:ollama}
+    base-url: ${AI_CONFIDENCE_BASE_URL:${OLLAMA_BASE_URL:http://ollama:11434}}
+    model: ${AI_CONFIDENCE_MODEL:${OLLAMA_MODEL:qwen2.5:3b}}
+    # provider=openai 时填；为空则该通道跳过、直接走规则算法
+    api-key: ${AI_CONFIDENCE_API_KEY:}
+    # 本地模型在 CPU 上跑给 8 秒；云 API 一般 1.5 秒内返回。超时即降级规则算法
+    timeout-ms: ${AI_CONFIDENCE_TIMEOUT_MS:8000}
+    double-check: ${AI_CONFIDENCE_DOUBLE_CHECK:false}
+    cache-days: 30
+
+debug: false
 
 logging:
   level:
-    com.school.lostfound: debug
-    org.springframework.security: debug
+    root: warn
+    com.school.lostfound: info
+    org.springframework.security: warn
+    org.apache.ibatis: warn

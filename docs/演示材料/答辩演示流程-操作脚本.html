@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>拾回 · 答辩演示流程（8 分钟操作脚本）</title>
+<style>
+  :root{
+    --ink:#1b1b22; --sub:#6b6b76; --line:#d9d9de; --line2:#ececef;
+    --bg:#f4f4f2; --card:#fff; --purple:#4b3a93; --purple-soft:#efecf8;
+    --warn:#a8382c; --warn-soft:#fbecea; --ok:#2c6444; --ok-soft:#e9f2ec;
+    --slot:#f0eef7;
+  }
+  *{box-sizing:border-box;border-radius:0 !important;}
+  body{
+    margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+    font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:28px 24px 64px;}
+
+  header.top{border-bottom:2px solid var(--ink);padding-bottom:14px;margin-bottom:18px;display:flex;justify-content:space-between;align-items:flex-end;gap:20px;flex-wrap:wrap}
+  header.top h1{margin:0;font-size:26px;letter-spacing:.5px}
+  header.top .lead{margin:6px 0 0;color:var(--sub);font-size:13px;max-width:760px}
+  .stamp{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--sub);text-align:right;line-height:1.5}
+
+  nav.jump{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 20px}
+  nav.jump a{display:inline-block;padding:5px 10px;border:1px solid var(--line);background:#fff;color:var(--ink);text-decoration:none;font-size:12.5px}
+  nav.jump a:hover{background:var(--purple-soft);border-color:var(--purple)}
+
+  .roles{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--line);background:#fff;margin-bottom:22px}
+  .role{padding:10px 13px;border-right:1px solid var(--line2)}
+  .role:last-child{border-right:0}
+  .role b{display:block;font-size:13px}
+  .role span{font-size:12px;color:var(--sub)}
+  @media (max-width:820px){.roles{grid-template-columns:1fr}.role{border-right:0;border-bottom:1px solid var(--line2)}}
+
+  section{margin:0 0 22px;background:var(--card);border:1px solid var(--line)}
+  section > h2{margin:0;padding:11px 14px;font-size:15.5px;border-bottom:1px solid var(--line);background:var(--ink);color:#fff;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+  section > h2 .no{font-family:ui-monospace,Consolas,monospace;font-size:12px;opacity:.7}
+  section > h2 .t{font-size:12px;font-weight:400;opacity:.75;margin-left:auto}
+  .body{padding:14px}
+  .goal{margin:0 0 10px;font-size:12.8px;color:#3d3d47}
+  .goal b{font-weight:600}
+
+  table{width:100%;border-collapse:collapse;font-size:12.6px}
+  th,td{border:1px solid var(--line2);padding:7px 9px;text-align:left;vertical-align:top}
+  th{background:#fafaf8;font-weight:600;font-size:11.8px;color:var(--sub)}
+  td b{font-weight:600}
+  .n{font-family:ui-monospace,Consolas,monospace;color:var(--sub);width:34px;text-align:center}
+  .who{white-space:nowrap}
+  .who em{display:block;font-style:normal;font-size:11.5px;color:var(--sub)}
+  .quote{color:#3a3a44}
+  .quote i{font-style:normal;color:var(--purple);font-weight:600}
+
+  .lim{font-family:ui-monospace,Consolas,monospace;font-size:11.4px;background:var(--slot);color:var(--purple);padding:1px 5px;white-space:nowrap;display:inline-block}
+  .risk{font-family:ui-monospace,Consolas,monospace;font-size:11.4px;background:var(--warn-soft);color:var(--warn);padding:1px 5px;white-space:nowrap;display:inline-block}
+  .ok{font-family:ui-monospace,Consolas,monospace;font-size:11.4px;background:var(--ok-soft);color:var(--ok);padding:1px 5px;white-space:nowrap;display:inline-block}
+
+  .note{margin:10px 0 0;padding:9px 11px;background:#fafaf8;border-left:3px solid var(--ink);font-size:12.5px;color:#3d3d47}
+  .note.warn{border-left-color:var(--warn);background:var(--warn-soft)}
+  .note b{font-weight:600}
+
+  pre{margin:8px 0 0;padding:10px 12px;background:#1b1b22;color:#e8e8ee;font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.65;overflow-x:auto}
+  pre .c{color:#8f8fa6}
+
+  .chk{list-style:none;margin:0;padding:0;font-size:12.8px}
+  .chk li{padding:5px 0 5px 24px;position:relative;border-bottom:1px solid var(--line2)}
+  .chk li:last-child{border-bottom:0}
+  .chk li:before{content:"□";position:absolute;left:4px;top:3px;font-size:13px;color:var(--sub)}
+
+  footer{margin-top:28px;border-top:1px solid var(--line);padding-top:12px;font-size:12px;color:var(--sub)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div>
+      <h1>答辩怎么演：8 分钟走完一遍</h1>
+      <p class="lead">一条主线（东西进站 → 入库公开 → 认领 → 取件 → 积分到账）+ 三条支线（答错、丢失档案、待归还）+ 管理端一屏带过。每一格写清<b>谁、点哪、屏幕该出现什么、嘴上说什么</b>，照着念就行。</p>
+    </div>
+    <div class="stamp">
+      演示数据 · 2026-12-17 实测<br>
+      主线物品 #22<br>
+      全站密码 123456
+    </div>
+  </header>
+
+  <nav class="jump">
+    <a href="#s0">开场 30 秒</a>
+    <a href="#s1">幕1 学生找东西</a>
+    <a href="#s2">幕2 点位入库</a>
+    <a href="#s3">幕3 认领与审核</a>
+    <a href="#s4">幕4 取件结算</a>
+    <a href="#s5">幕5 管理端</a>
+    <a href="#s6">幕6 三条支线</a>
+    <a href="#sa">附录A 账号</a>
+    <a href="#sb">附录B 开演前</a>
+    <a href="#sc">附录C 复位</a>
+    <a href="#sd">附录D 翻车</a>
+  </nav>
+
+  <div class="roles">
+    <div class="role"><b>窗口 A · 管理员陈志远</b><span>admin / 123456。管理工作台 + 点位工作台都能开（系统管理员可切任意站点代演点位）</span></div>
+    <div class="role"><b>窗口 B · 学生陈曦</b><span>user5 / 123456。无痕窗口另开，当「失主」来认领 #22</span></div>
+    <div class="role"><b>全程只切两次身份</b><span>学生侧一个无痕窗，其余都在 A 窗。别开第三个账号，切多了会乱</span></div>
+  </div>
+
+  <section id="s0">
+    <h2><span class="no">开场</span>三句话交代清楚系统是什么<span class="t">约 30 秒 · 不动鼠标</span></h2>
+    <div class="body">
+      <div class="goal">指着首页物品墙说，不要念 PPT。</div>
+      <table>
+        <tr><th style="width:70px">第几句</th><th>讲这句</th></tr>
+        <tr><td class="n">1</td><td class="quote">这不是一个「发布 + 列表」的信息板。校园失物真正的麻烦不在<b>找</b>，在<i>「凭什么证明这东西是你的」</i>和<i>「东西在谁手上、卡了多久」</i>。</td></tr>
+        <tr><td class="n">2</td><td class="quote">所以系统里一件东西要过<b>四道审核</b>：拾获者送到站点 → 点位核验实物并出防伪题 → 认领答题 → 点位审答案，最后取件还要拍照签字。每一道都有责任人，也都有兜底。</td></tr>
+        <tr><td class="n">3</td><td class="quote">今天我用一件真实在库的保温杯，从「送到站点」演到「失主拿走、积分到账」，中间穿过学生端、点位端、管理端三个视角。</td></tr>
+      </table>
+      <div class="note"><b>演之前先把这屏停在首页</b>（物品墙 + 顶部三个入口），别停在登录页 —— 开场没有登录动作最好。</div>
+    </div>
+  </section>
+
+  <section id="s1">
+    <h2><span class="no">幕 1</span>学生这边：找东西，包括用一张照片找<span class="t">约 1 分钟 · 2 步 · 窗口 B（可不登录）</span></h2>
+    <div class="body">
+      <div class="goal">目的：先让学生端有存在感，再引出「以图找物」这个自研点。</div>
+      <table>
+        <tr><th style="width:34px">步</th><th style="width:120px">谁 · 在哪</th><th style="width:210px">点什么</th><th style="width:240px">屏幕应出现</th><th>讲这句</th></tr>
+        <tr>
+          <td class="n">1</td>
+          <td class="who">窗口 B<em>首页 /</em></td>
+          <td>滚动物品墙，点一张卡片进详情</td>
+          <td>卡片带分类、站点、拾获时间；详情页有防伪题入口和「我要认领」</td>
+          <td class="quote">学生在首页只能看到<b>已经在站</b>的东西 —— 还在拾获者手里的、点位没核验的，一律不出现。<i>没进站就不算信息公开</i>。</td>
+        </tr>
+        <tr>
+          <td class="n">2</td>
+          <td class="who">窗口 B<em>失物招领页 → 以图找物</em></td>
+          <td>上传一张准备好的物品照片（提前放在桌面）</td>
+          <td>出 1–2 条结果，标签写「距离 N 位 · xx%」；传纯白图则空态提示换图</td>
+          <td class="quote">这是<b>本地 64 位 dHash 指纹 + 汉明距离</b>，不联网、不调大模型。距离 ≤18 位才算候选，第一名和第二名太接近就判「模糊」直接返回空 —— 宁可让你重拍，也不给你十条不相干的结果。</td>
+        </tr>
+      </table>
+      <div class="note">演示图建议带白边耳机盒那张（命中 2 条、距离 8 位 · 88%），再补一张纯白图演空态。<b>空态是加分项，别藏</b>。</div>
+    </div>
+  </section>
+
+  <section id="s2">
+    <h2><span class="no">幕 2</span>点位这边：确认实物、出防伪题、入库公开<span class="t">约 1.5 分钟 · 2 步 · 窗口 A</span></h2>
+    <div class="body">
+      <div class="goal">目的：讲清「谁有权定义真相」—— 看过现场的人才出题，系统不猜。</div>
+      <table>
+        <tr><th style="width:34px">步</th><th style="width:120px">谁 · 在哪</th><th style="width:210px">点什么</th><th style="width:240px">屏幕应出现</th><th>讲这句</th></tr>
+        <tr>
+          <td class="n">1</td>
+          <td class="who">窗口 A<em>点位工作台 → 投放点选「图书馆失物招领处」</em></td>
+          <td>停在「待入站」页签，指出最后一行 <b>#22 深蓝色不锈钢保温杯</b></td>
+          <td>进站情况写「已送到 · 待入库 2026-12-15 11:22」，操作列有「入库核验 / 下架」</td>
+          <td class="quote">六张卡就是站点一天的动作顺序：<b>待入站、还没送到、在站实物数、认领中、待审认领、丢失</b>。待入库（拾获者送来的）和待归还（误领人要送回的）合并在这一页，因为本质都是「实物还没回到我手上」。</td>
+        </tr>
+        <tr>
+          <td class="n">2</td>
+          <td class="who">窗口 A<em>同上</em></td>
+          <td>点「<b>入库核验</b>」，弹窗标题是「入库核验 · 出防伪问题」</td>
+          <td>字段：分类 / 防伪问题 / 参考答案 / 贵重物品+柜号 / 实际拾获者 / 易腐品；底部「取消 · <b>入库并公开</b>」</td>
+          <td class="quote">这一屏是全系统的关口。<b>问题只能由看过实物的人出</b>，因为它是唯一的防伪凭据；答案失主看不到，系统用它算置信度，最终还是要人点「通过」。</td>
+        </tr>
+        <tr>
+          <td class="n">2'</td>
+          <td class="who">窗口 A<em>弹窗里</em></td>
+          <td>现填一条：问题写「杯盖内侧有没有划痕或刻字？」答案写「杯盖内侧有一道横向划痕，杯底有贴纸残留」→ 点「入库并公开」</td>
+          <td>右下角提示成功；#22 从「待入站」消失、进「在站管理清单」；王浩（拾获者）<b>+1 分</b></td>
+          <td class="quote">入库这一刻才公开、才发拾获分 —— <b>发布本身不给分</b>，防止「随便发一条骗分」。拾获分发给「实际拾获者」，代发的、代交的都能指定对人。</td>
+        </tr>
+      </table>
+      <div class="note warn"><b>这一格别拖</b>：如果现场网络抖，就在弹窗里少填一个柜号、直接「入库并公开」，别停下来解释；补题有「改题」入口，后面再补也行。</div>
+    </div>
+  </section>
+
+  <section id="s3">
+    <h2><span class="no">幕 3</span>失主认领 + 点位审答案<span class="t">约 1.5 分钟 · 3 步 · 窗口 B → A</span></h2>
+    <div class="body">
+      <div class="goal">目的：这是「防冒领」的核心，也是 AI 判读唯一出场的地方 —— 讲清它只建议、不自动放行。</div>
+      <table>
+        <tr><th style="width:34px">步</th><th style="width:120px">谁 · 在哪</th><th style="width:210px">点什么</th><th style="width:240px">屏幕应出现</th><th>讲这句</th></tr>
+        <tr>
+          <td class="n">1</td>
+          <td class="who">窗口 B<em>user5 陈曦 → 物品详情 #22</em></td>
+          <td>点「我要认领」，答：<b>「杯盖内侧有一道横着的划痕」</b>，提交</td>
+          <td>提示已提交，状态「待审核」；物品变「认领中」</td>
+          <td class="quote">认领人看不到参考答案。答错不是直接失败 —— 累计 3 次驳回会锁 24 小时，这是给「乱试」设的成本。</td>
+        </tr>
+        <tr>
+          <td class="n">2</td>
+          <td class="who">窗口 A<em>点位工作台 → 认领审核</em></td>
+          <td>指出这一行的「防伪问题 / 回答」列</td>
+          <td>回答内容 + 一个标签「<b>AI 判读</b>」或「规则估分」+ 分数 + 一行小字「<b>建议，不自动通过</b>」；操作是「通过 / 驳回」</td>
+          <td class="quote">大模型（本地 Ollama）只做一件事：比对答案给个置信度，标出「偏低」。<b>它没有放行权</b> —— 放行永远是点位点的那一下。模型挂了就降级成规则估分，流程不断。</td>
+        </tr>
+        <tr>
+          <td class="n">3</td>
+          <td class="who">窗口 A<em>同上</em></td>
+          <td>点「<b>通过</b>」</td>
+          <td>提示「已通过，等失主到站点取件」；窗口 B 的申请变「待取件」</td>
+          <td class="quote">通过只是「允许你来拿」，东西还在站点。真正的结算在下一步。</td>
+        </tr>
+      </table>
+    </div>
+  </section>
+
+  <section id="s4">
+    <h2><span class="no">幕 4</span>取件确认：拍照 + 签字，积分这一秒才发<span class="t">约 1 分钟 · 2 步 · 窗口 B</span></h2>
+    <div class="body">
+      <div class="goal">目的：讲清「认领分不是答对就给」，以及 7 天保障期。</div>
+      <table>
+        <tr><th style="width:34px">步</th><th style="width:120px">谁 · 在哪</th><th style="width:210px">点什么</th><th style="width:240px">屏幕应出现</th><th>讲这句</th></tr>
+        <tr>
+          <td class="n">1</td>
+          <td class="who">窗口 B<em>我的认领 → 待取件</em></td>
+          <td>点「确认取件」，弹窗里拍照 + 手写签名，提交</td>
+          <td>提示「取件确认完成，积分已发放」；物品变「已领取」</td>
+          <td class="quote">取件要拍照签字，因为这是全流程唯一「实物离开站点」的时刻，<b>留痕是为了事后能追</b>。这一秒才发：认领人 +1、拾获者 +3。</td>
+        </tr>
+        <tr>
+          <td class="n">2</td>
+          <td class="who">窗口 B<em>个人中心</em></td>
+          <td>看积分从 30 → 31，点开积分明细</td>
+          <td>一条「认领成功 +1」流水，带时间与物品</td>
+          <td class="quote">每一分都有流水、能溯源。取件后进 <b>7 天保障期</b>：这 7 天里发现「拿错了 / 到手就是坏的 / 被人冒领」，都能在反馈中心发起申诉，点位出建议、管理员处置积分。</td>
+        </tr>
+      </table>
+      <div class="note">到这为止主线结束，<b>一件东西从抽屉到失主手上，四个角色、四道签核、两笔积分，全留痕</b>。这句可以当主线的收尾句。</div>
+    </div>
+  </section>
+
+  <section id="s5">
+    <h2><span class="no">幕 5</span>管理端：一屏讲完，别逐页翻<span class="t">约 1.5 分钟 · 3 步 · 窗口 A</span></h2>
+    <div class="body">
+      <div class="goal">目的：证明「管理员不是一个看板，是一份待办清单」。</div>
+      <table>
+        <tr><th style="width:34px">步</th><th style="width:120px">谁 · 在哪</th><th style="width:210px">点什么</th><th style="width:240px">屏幕应出现</th><th>讲这句</th></tr>
+        <tr>
+          <td class="n">1</td>
+          <td class="who">窗口 A<em>管理工作台 /</em></td>
+          <td>停在首屏，指出<b>十张待办卡</b>和顶上三组切换条</td>
+          <td>今天要处理 / 物品与站点 / 台账与统计；待办卡各带数字，0 条的灰着</td>
+          <td class="quote">十个页签不摊开摆，收成三组：<b>每天只看「今天要处理」</b>，台账类不用天天扫。卡片数字点进去就是筛好的清单，不用自己在表里找。</td>
+        </tr>
+        <tr>
+          <td class="n">2</td>
+          <td class="who">窗口 A<em>待办卡「风控预警」</em></td>
+          <td>点进风控卡 → 表格里点「去处理」</td>
+          <td>风控页有预警类型、涉及用户；点「去处理」跳到用户管理并已按该用户筛好</td>
+          <td class="quote">风控原来是一个页签，没人天天点。改成<b>有预警才出一张卡，没预警完全不占位置</b>；点进去就地处置，处置结果直接落库。</td>
+        </tr>
+        <tr>
+          <td class="n">3</td>
+          <td class="who">窗口 A<em>物品与站点组</em></td>
+          <td>快速点「下架申诉 → 到期预警 → 保管督办」三个页签，各停 3 秒</td>
+          <td>下架申诉 1 条（寻物启事 ID 10 灰色针织帽，恢复/驳回）；到期预警按 365/易腐 7 天列；保管督办列站点责任单</td>
+          <td class="quote">这三个页签背后接口一直有，<b>只是以前没入口</b> —— 管理员只能等点位口头报。现在补齐了：申诉能就地复核，到期能提前处理，站点保管不当能督办并留痕。</td>
+        </tr>
+      </table>
+      <div class="note">如果时间还够，再补一句数据口径：<b>九个数字全部由后端聚合返回</b>，前端不自己算，所以两处看到的数不会打架。</div>
+    </div>
+  </section>
+
+  <section id="s6">
+    <h2><span class="no">幕 6</span>三条支线，各 20 秒，只点不填<span class="t">约 1 分钟 · 3 步 · 窗口 A</span></h2>
+    <div class="body">
+      <div class="goal">目的：证明「异常不是没想到」。三条支线都只翻到那一屏，说一句就走。</div>
+      <table>
+        <tr><th style="width:34px">支线</th><th style="width:150px">在哪</th><th style="width:210px">点什么</th><th style="width:230px">屏幕应出现</th><th>讲这句</th></tr>
+        <tr>
+          <td class="n">①</td>
+          <td class="who">点位工作台<em>待入站 · 待归还三件</em></td>
+          <td>指 #217 / #101 / #200 的「确认归还入库」</td>
+          <td>每行写「误领人：张明 / 周宁」+「自某时起」</td>
+          <td class="quote">核对不符要送回，物品转「待归还」，<b>没人点系统也不会忘</b>：14 天催点位，30 天自动作废并通知三方，不扣分。</td>
+        </tr>
+        <tr>
+          <td class="n">②</td>
+          <td class="who">点位工作台<em>丢失物品 → 档案</em></td>
+          <td>点 #21 那份档案（失主周宁，电话 13800001234）</td>
+          <td>档案里：判丢时间、来源、失主姓名+电话、通知次数、一条客服式对话</td>
+          <td class="quote">判丢不是「标个状态」就完了，<b>一件丢件一份档案</b>。失主在自己那边也能看到、能补「我什么时候在哪丢的」、能和站点对话 —— 联系方式不是一张纸条，是一个电话加一条可追溯会话。</td>
+        </tr>
+        <tr>
+          <td class="n">③</td>
+          <td class="who">窗口 B<em>发布页（不提交）</em></td>
+          <td>翻到发布表单，指出「图片必填」和额度提示</td>
+          <td>上传图 + 五个字段；提示每周 3 件、草稿同时 5 件</td>
+          <td class="quote">发布的门槛故意压到最低，但<b>没图不发拾获分</b>、每周限 3 件、驳回 3 次锁 24 小时 —— 抗刷分的成本放在「发不出分」上，而不是把表单做复杂。</td>
+        </tr>
+      </table>
+      <div class="note warn">支线②点开档案就够，<b>不要在答辩现场打字发消息</b>；要展示对话，提前把一条消息留在里面。</div>
+    </div>
+  </section>
+
+  <section id="sa">
+    <h2><span class="no">附录 A</span>账号、站点、演示物料<span class="t">背这一张就够</span></h2>
+    <div class="body">
+      <table>
+        <tr><th style="width:130px">账号</th><th style="width:90px">密码</th><th style="width:110px">姓名</th><th style="width:120px">角色</th><th>在演示里干什么</th></tr>
+        <tr><td>admin</td><td>123456</td><td>陈志远</td><td>系统管理员</td><td>窗口 A：管理工作台十张卡；进点位工作台可切任意站点代演点位</td></tr>
+        <tr><td>pointadmin1</td><td>123456</td><td>周敏</td><td>点位负责人</td><td>真实角色：管图书馆 / 宿舍区 / 体育馆（站点 1 / 3 / 6）</td></tr>
+        <tr><td>pointadmin2</td><td>123456</td><td>吴涛</td><td>点位负责人</td><td>管学生活动中心 / 教学楼（站点 2 / 4）</td></tr>
+        <tr><td>user5</td><td>123456</td><td>陈曦</td><td>学生（30 分）</td><td>窗口 B：演失主认领 #22，取件后 31 分</td></tr>
+        <tr><td>user3</td><td>123456</td><td>王浩</td><td>学生</td><td>#22 的拾获者，入库 +1、取件 +3 都发给他</td></tr>
+        <tr><td>user6</td><td>123456</td><td>周宁</td><td>学生</td><td>丢失档案 #21 的失主（有电话、有对话）</td></tr>
+      </table>
+      <table style="margin-top:12px">
+        <tr><th style="width:70px">站点 ID</th><th style="width:200px">名称</th><th>位置</th></tr>
+        <tr><td>1</td><td>图书馆失物招领处</td><td>图书馆一楼大厅东侧（主线全在这里）</td></tr>
+        <tr><td>2</td><td>学生活动中心站点</td><td>学生活动中心二楼服务台</td></tr>
+        <tr><td>3</td><td>宿舍区服务站</td><td>1 号宿舍楼楼管办公室</td></tr>
+        <tr><td>4</td><td>教学楼管理处</td><td>第一教学楼一楼管理室</td></tr>
+        <tr><td>6</td><td>体育馆失物招领处</td><td>体育馆东侧一层入口值班室</td></tr>
+      </table>
+      <div class="note">物料底数（现库）：待入库 <b>1</b> 件（#22）、待归还 <b>6</b> 件、认领中 <b>6</b> 件、已领取 <b>12</b> 件、公开在架 <b>10</b> 件、丢失 <b>3</b> 件（含 2 份未结案档案）、超期 2、归档 1、作废 4。数字对不上没关系，说明「库在动」。</div>
+    </div>
+  </section>
+
+  <section id="sb">
+    <h2><span class="no">附录 B</span>开演前 5 分钟，按顺序过一遍<span class="t">勾完再上台</span></h2>
+    <div class="body">
+      <ul class="chk">
+        <li>四个容器都 Up：<span class="lim">docker ps</span> 里 school-frontend / school-backend / school-mysql / school-redis</li>
+        <li><span class="lim">http://localhost/</span> 能直接出物品墙（不用等，超过 3 秒就重启一次 frontend）</li>
+        <li>admin / 123456 能登进<b>管理工作台</b>，十张待办卡都在（「送到点位待核对入库」这张应显示 1 件、超 3 天标红）</li>
+        <li>点位工作台选「图书馆失物招领处」，「待入站」最后一行 <b>#22</b> 应是<b>红标「已送到 · 待入库 · 超 4 天」</b> + 一行红字「点位还没核对，满 30 天会被自动作废」（这就是本轮新加的红标，可现场讲）</li>
+        <li>管理工作台首屏应有 <b>十张</b>待办卡，其中「送到点位待核对入库」显示 <b>1 件 · 1 件超过 3 天未核对</b></li>
+        <li>窗口 B 无痕登入 user5，能看到「我的认领」为空、积分 30</li>
+        <li>要演 AI 判读就确认本地模型在跑：<span class="lim">http://localhost:11434</span>（没起就走「规则估分」，一样能讲）</li>
+        <li>浏览器缩放 100%，关掉多余标签页，桌面放好两张演示图（命中图 + 纯白图）</li>
+        <li>输入法确认能打中文（认领答题、出防伪题都要打）</li>
+      </ul>
+      <div class="note warn"><b>#22 的时限</b>：这件东西「已送到点位未核对」，系统给 30 天窗口，到 <span class="risk">2027-01-14</span> 才自动作废 —— 答辩当天不会被清掉，放心演。</div>
+    </div>
+  </section>
+
+  <section id="sc">
+    <h2><span class="no">附录 C</span>演完 / 演砸了，怎么复位再演一遍<span class="t">复制粘贴即可</span></h2>
+    <div class="body">
+      <div class="goal">把 #22 打回「已送到待入库」，删掉这一件的认领单和指纹，积分按初始值重设。<b>只动演示痕迹，不动别人的数据。</b></div>
+      <pre><span class="c">-- 只用复位演示这一条链：#22 打回「已送到 · 待入库」</span>
+UPDATE found_item
+   SET item_status = 6, claim_question = '', reference_answer = NULL,
+       is_valuable = 0, locker_no = NULL, perishable = 0
+ WHERE id = 22;
+
+UPDATE hand_in_log
+   SET hand_in_status = 1, handed_in_at = DATE_SUB(NOW(), INTERVAL 4 DAY),
+       checked_at = NULL, checked_by = NULL, credit_issued = 0
+ WHERE item_id = 22;
+
+<span class="c">-- 删这一件产生的认领单 / 图片指纹 / 积分流水</span>
+<span class="c">-- 注意：credit_log 的关联字段叫 related_item_id</span>
+DELETE FROM claim_apply WHERE item_id = 22;
+DELETE FROM item_image_fingerprint WHERE item_id = 22;
+DELETE FROM credit_log WHERE related_item_id = 22;
+
+<span class="c">-- 积分按演示初始值重设（11 个学生账号）</span>
+UPDATE user SET credit_score = 29 WHERE username = 'user1';
+UPDATE user SET credit_score = 20 WHERE username = 'user2';
+UPDATE user SET credit_score = 16 WHERE username = 'user3';
+UPDATE user SET credit_score =  8 WHERE username = 'user4';
+UPDATE user SET credit_score = 30 WHERE username = 'user5';
+UPDATE user SET credit_score = 14 WHERE username = 'user6';
+UPDATE user SET credit_score =  2 WHERE username = 'user7';
+UPDATE user SET credit_score = 17 WHERE username = 'user8';
+UPDATE user SET credit_score = 32 WHERE username = 'user9';
+UPDATE user SET credit_score = 15 WHERE username = 'user10';
+UPDATE user SET credit_score =  1 WHERE username = 'user11';</pre>
+      <div class="note"><b>这段 SQL 已经存成 <span class="lim">demo-data\reset-demo.sql</span>，并且实测跑通过</b>（末行输出 <span class="ok">6 / 1 / 0</span> 即复位成功）。在 PowerShell 里这样跑，<b>不要用管道喂给 mysql</b>（会报 Unknown system variable）：
+<div class="note"><b>最省事：双击 <span class="lim">demo-data\reset-demo.cmd</span></b> —— 自动拷文件、跑 SQL、把 <span class="ok">6 / 1 / 0</span> 打在窗口里，按任意键关闭。不用记命令，现场最稳。</div>
+<pre>docker cp demo-data\reset-demo.sql school-mysql:/tmp/reset-demo.sql
+docker exec school-mysql sh -c "mysql -uroot -proot123456 -D school_lost_found --default-character-set=utf8mb4 &lt; /tmp/reset-demo.sql"</pre>
+      </div>
+      <div class="note warn">只复位 #22 这一条链。别的物品状态别一起改 —— 支线要用的 #217 / #101 / #200（待归还）、#21（丢失档案）都靠现有数据撑着。</div>
+    </div>
+  </section>
+
+  <section id="sd">
+    <h2><span class="no">附录 D</span>翻车了这么说<span class="t">四句备用</span></h2>
+    <div class="body">
+      <table>
+        <tr><th style="width:220px">现场情况</th><th>这么说 / 这么做</th></tr>
+        <tr><td>以图找物搜不出结果</td><td class="quote">这正是设计取舍：dHash 比的是<i>结构</i>不是同一件，换角度、换背景拍会判空。<b>宁可让你重拍，也不给十条不相干的结果</b> —— 判定规则是距离 ≤18 位，第一名和第二名差 ≤4 位就判模糊。</td></tr>
+        <tr><td>页面白屏 / 接口转圈</td><td>刷一次；还不行就切到管理工作台讲数据口径，说「六个端到端脚本 59 项断言全过，今天是机器的问题不是流程的问题」。</td></tr>
+        <tr><td>AI 判读不出分数</td><td class="quote">本地模型这会儿没起，系统自动降级成<b>规则估分</b> —— 这也说明它只是「建议，不自动通过」，模型不在也不影响流程。</td></tr>
+        <tr><td>有人问「东西明明在站点，为什么系统判作废」</td><td class="quote">这一档我们调过：<b>根本没送到</b>才 7 天作废；<b>已送到、点位没核对</b>给 30 天，因为实物在站点，不能让账先消失。</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    拾回 · 校园失物招领与诚信积分系统 · 答辩演示脚本 · 数据与文案均取自 2026-12-17 运行中的系统实测
+  </footer>
+
+</div>
+</body>
+</html>

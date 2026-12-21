@@ -13,101 +13,93 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
- * 物品生命周期自动流转定时任务 —— 系统状态机中"无人操作时兜底推进"的一环。
- * <p>
- * 业务背景：招领物品有两种"卡住不动"的情形，需要系统自动处理，
- * 否则数据会长期滞留在中间状态、占用列表与管理员注意力：
- * <p>
- * 1. 拾获人提交物品后处于"待投放"（状态 6），必须在 7 天内把实物投放到
- *    失物招领点并点击"已投放"。超时未操作视为放弃或 mitweg丢失线索，
- *    物品自动作废（状态 0），同时其上交记录置为"已作废"（handInStatus=3），
- *    保证物品状态与上交流水两处数据一致；
- * 2. 物品公开（状态 1）或认领中（状态 2）超过保存期限仍未闭环，
- *    普通物品满 365 天、易腐物品满 7 天，自动转"超期"（状态 5），
- *    同时关闭认领入口，交由管理员线下处置。
- * <p>
- * 与 AutoExpireTask 的分工：本任务覆盖范围更广（含待投放超时 + 认领中物品，
- * 且会联动更新 hand_in_log），AutoExpireTask 只处理公开物品的超期。
- * 执行时间：每天凌晨 2:30，早于其他两个定时任务，优先清理僵死数据。
+ * 待入库超时作废（只负责「还没公开的东西」，超期流转归 {@link AutoExpireTask}）。
+ * <ol>
+ *   <li><b>根本没送到点位</b>（待投放 6，且没有「已送到待入库」记录）→ 满 7 天作废，hand_in_log 置 3。</li>
+ *   <li><b>已送到、但点位忘了核对</b>（待投放 6，hand_in_log 是「已送到待入库」）→ 满 30 天作废。
+ *       这一档以前和上面共用 7 天，等于「学生把东西交到站点了、站点忘了点，一周后实物还在抽屉里，
+ *       账上已经判作废」。实物在站点，所以给到 30 天，和待归还件的兜底口径一致。</li>
+ * </ol>
+ * 以前这里还顺手把「公开/认领中满 365 天（易腐 7 天）」也转成超期，和 AutoExpireTask 重复，
+ * 而且会把正在审核的认领单（item=2）一起打断 —— 已移除，超期统一由 AutoExpireTask 在 03:30 处理。
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class AutoInvalidateTask {
 
-    /** 待投放状态的最长保留天数：满 7 天未点击"已投放"即作废 */
-    private static final int PENDING_PLACEMENT_TIMEOUT_DAYS = 7;
-    /** 普通物品公开保存期限：满 365 天转超期 */
-    private static final int NORMAL_EXPIRE_DAYS = 365;
-    /** 易腐物品公开保存期限：满 7 天转超期 */
-    private static final int PERISHABLE_EXPIRE_DAYS = 7;
+    /** 发布后一直没送到点位：7 天作废（东西根本不在站点，没有保管价值） */
+    private static final int PENDING_DELIVERY_TIMEOUT_DAYS = 7;
+    /** 已送到点位、点位没核对：30 天作废（实物在站点，必须给足处理窗口） */
+    private static final int PENDING_CHECKIN_TIMEOUT_DAYS = 30;
+    private static final int HAND_IN_DELIVERED = 1;
 
-    /** 招领物品 Mapper：查询与更新物品状态 */
     private final FoundItemMapper foundItemMapper;
-    /** 上交流水 Mapper：物品作废时联动更新对应的上交记录状态 */
     private final HandInLogMapper handInLogMapper;
 
-    /**
-     * 执行两段式自动流转：待投放超时作废 + 公开物品到期转超期。
-     * <p>
-     * 事务说明：两个批次的更新在同一事务内执行。特别是作废分支里
-     * "物品状态"与"上交流水状态"必须成对修改，事务保证二者要么同时生效、
-     * 要么同时回滚，避免出现物品已作废但流水仍显示"待投放"的数据不一致。
-     */
-    @Scheduled(cron = "0 30 2 * * ?") // 每天 02:30 执行一次
+    @Scheduled(cron = "0 30 2 * * ?")
     @Transactional
     public void autoInvalidate() {
         LocalDateTime now = LocalDateTime.now();
 
-        // ---------- 第 1 步：待投放(6)满 7 天未投放 → 作废 ----------
-        // 计算超时截止线：发布时间早于"当前时间 - 7 天"即视为超时未投放
-        LocalDateTime pendingDeadline = now.minusDays(PENDING_PLACEMENT_TIMEOUT_DAYS);
         List<FoundItem> pendingItems = foundItemMapper.selectList(
                 new LambdaQueryWrapper<FoundItem>()
-                        .eq(FoundItem::getItemStatus, ItemStatus.PENDING_PLACEMENT.getCode()) // 状态=待投放
-                        .le(FoundItem::getPublishedAt, pendingDeadline)); // 发布时间早于截止线 → 超 7 天
+                        .eq(FoundItem::getItemStatus, ItemStatus.PENDING_PLACEMENT.getCode()));
+        if (pendingItems.isEmpty()) {
+            return;
+        }
+
+        List<Long> pendingIds = pendingItems.stream().map(FoundItem::getId).toList();
+        Map<Long, HandInLog> logByItem = handInLogMapper.selectList(
+                        new LambdaQueryWrapper<HandInLog>().in(HandInLog::getItemId, pendingIds))
+                .stream()
+                .collect(Collectors.toMap(HandInLog::getItemId, Function.identity(), (a, b) -> a));
+
+        List<FoundItem> deliveryTimeout = new ArrayList<>();
+        List<FoundItem> checkinTimeout = new ArrayList<>();
         for (FoundItem item : pendingItems) {
-            item.setItemStatus(ItemStatus.VOIDED.getCode()); // 物品转"作废"
+            HandInLog logRecord = logByItem.get(item.getId());
+            boolean delivered = logRecord != null
+                    && logRecord.getHandInStatus() != null
+                    && logRecord.getHandInStatus() == HAND_IN_DELIVERED;
+            LocalDateTime start = (logRecord != null && logRecord.getHandedInAt() != null)
+                    ? logRecord.getHandedInAt() : item.getPublishedAt();
+            if (start == null) {
+                continue;
+            }
+            if (delivered) {
+                if (start.plusDays(PENDING_CHECKIN_TIMEOUT_DAYS).isBefore(now)) {
+                    checkinTimeout.add(item);
+                }
+            } else if (start.plusDays(PENDING_DELIVERY_TIMEOUT_DAYS).isBefore(now)) {
+                deliveryTimeout.add(item);
+            }
+        }
+
+        List<FoundItem> toVoid = new ArrayList<>(deliveryTimeout);
+        toVoid.addAll(checkinTimeout);
+        for (FoundItem item : toVoid) {
+            item.setItemStatus(ItemStatus.VOIDED.getCode());
             foundItemMapper.updateById(item);
-            // 联动上交流水：该物品若登记过投放记录，把记录状态置 3（已作废）
-            // 使流水与物品状态保持一致，管理端对账时不会出现矛盾数据
-            HandInLog logRecord = handInLogMapper.selectOne(
-                    new LambdaQueryWrapper<HandInLog>().eq(HandInLog::getItemId, item.getId()));
+            HandInLog logRecord = logByItem.get(item.getId());
             if (logRecord != null) {
-                logRecord.setHandInStatus(3); // 3 = 已作废
+                logRecord.setHandInStatus(3);
                 handInLogMapper.updateById(logRecord);
             }
         }
 
-        // ---------- 第 2 步：公开(1)/认领中(2)的物品到期 → 超期(5) ----------
-        // 认领中的物品也在处理范围内：认领流程若长期不闭环，同样不能无限占位
-        List<FoundItem> activeItems = foundItemMapper.selectList(
-                new LambdaQueryWrapper<FoundItem>()
-                        .in(FoundItem::getItemStatus,
-                                ItemStatus.PUBLIC.getCode(),
-                                ItemStatus.CLAIMING.getCode()));
-        int expiredCount = 0;
-        for (FoundItem item : activeItems) {
-            // 易腐判定带 null 防御：历史数据 perishable 可能为空，视为普通物品处理
-            int expireDays = item.getPerishable() != null && item.getPerishable() == 1
-                    ? PERISHABLE_EXPIRE_DAYS : NORMAL_EXPIRE_DAYS;
-            // 时间判空同理：publishedAt 为空的异常数据直接跳过，不参与流转
-            if (item.getPublishedAt() != null
-                    && item.getPublishedAt().plusDays(expireDays).isBefore(now)) {
-                item.setItemStatus(ItemStatus.EXPIRED.getCode()); // 转"超期待线下处置"，前台认领入口随之关闭
-                foundItemMapper.updateById(item);
-                expiredCount++;
-            }
+        if (!deliveryTimeout.isEmpty()) {
+            log.info("未送到点位自动作废完成（7 天），共 {} 条", deliveryTimeout.size());
         }
-
-        if (!pendingItems.isEmpty()) {
-            log.info("未投放自动作废完成，共处理 {} 条", pendingItems.size());
-        }
-        if (expiredCount > 0) {
-            log.info("超期自动流转完成，共处理 {} 条物品", expiredCount);
+        if (!checkinTimeout.isEmpty()) {
+            log.info("已送到未核对自动作废完成（30 天），共 {} 条", checkinTimeout.size());
         }
     }
 }

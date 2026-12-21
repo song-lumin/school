@@ -7,100 +7,103 @@ import lombok.Data;
 import java.time.LocalDateTime;
 import java.util.List;
 
-/**
- * 招领物品实体，对应数据库 found_item 表
- *
- * <p>存储「捡到物品」的登记信息，是系统的核心表：捡拾者/站点登记物品，
- * 失主浏览或通过寻物启事匹配后发起认领申请。物品生命周期状态见 {@link com.school.lostfound.enums.ItemStatus}。</p>
- *
- * <p>autoResultMap = true：因为 images 字段是 List 类型、以 JSON 存储在数据库，
- * 需要 MyBatis-Plus 自动生成带 JacksonTypeHandler 的 resultMap 才能正确反序列化。</p>
- */
 @Data
 @TableName(value = "found_item", autoResultMap = true)
 public class FoundItem {
-    /** 主键，数据库自增 */
     @TableId(type = IdType.AUTO)
     private Long id;
 
-    /** 物品标题（如「黑色钱包一个」） */
     private String title;
 
-    /** 物品分类（如 电子产品、证件卡类） */
     private String category;
 
-    /** 物品详细描述 */
     private String description;
 
-    /** 捡到地点 */
     private String foundLocation;
 
-    /** 捡到时间 */
     private LocalDateTime foundTime;
 
-    /** 物品照片 URL 列表，数据库以 JSON 字符串存储，经 JacksonTypeHandler 与 List 互转 */
+    /** 拾取时间的模糊描述（如「周三傍晚左右」），选填；有值时优先于精确时间展示 */
+    private String foundTimeText;
+
+    /**
+     * 拾取时间精度：0=精确时刻（历史数据/默认），1=只知道日期，2=上午，3=下午，4=傍晚，5=晚上
+     * 模糊精度下 found_time 只代表作日期，具体时分不对外展示
+     */
+    private Integer foundTimePrecision;
+
     @TableField(typeHandler = JacksonTypeHandler.class)
     private List<String> images;
 
-    /** 认领验证问题：管理员设置的只有失主能答上的问题（如「钱包里有什么卡」） */
     private String claimQuestion;
 
-    /** 验证问题的标准答案，审核认领时人工比对，不对普通用户展示 */
     private String referenceAnswer;
 
-    /** 是否易腐物品（1 是 / 0 否）：易腐物品（如雨伞外的食物）会更早过期清理 */
     private Integer perishable;
 
-    /** 物品状态，见 ItemStatus 枚举（1 公开待认领 / 2 认领中 / 3 已取件等） */
+    /** 1=贵重物品，实物进点位储物柜保管，认领通过后凭取件码开柜 */
+    private Integer isValuable;
+
+    /** 储物柜编号（站点现场柜号，如 A-03）；贵重物品才有 */
+    private String lockerNo;
+
     private Integer itemStatus;
 
-    /** 登记该物品的捡拾者用户 ID（NULL 表示由站点管理员代登记） */
     private Long founderId;
 
-    /** 实际捡拾者 ID：与 founderId 区分，用于把信用分加给真正捡到东西的人 */
     private Long actualFounderId;
 
-    /** 物品当前存放的失物收集点 ID */
     private Long dropPointId;
 
-    /** 来源寻物启事 ID：若物品是由某条寻物启事「转发认领」生成的，记录其来源 */
     private Long forwardedNoticeId;
 
-    /** 执行转发操作的用户 ID */
     private Long forwarderId;
 
-    /** 发布（公开上架）时间 */
     private LocalDateTime publishedAt;
 
-    /** 被认领完成（取件）时间 */
     private LocalDateTime claimedAt;
 
-    /** 是否已发送过期预警提醒（0/1），配合定时任务 ExpireWarningTask 使用，防止重复提醒 */
     private Integer expireWarningSent;
 
-    /** 下架原因：管理员强制下架（违规、信息有误等）时填写 */
+    /** 被判为「丢失待查」的时间：进丢失管理的起点 */
+    private LocalDateTime lostAt;
+
+    /** 找回时间：非空即「已找回」，与物品当前状态无关（可能已重新公开或又被领取） */
+    private LocalDateTime lostRecoveredAt;
+
+    /** 失主已取走时间：找回之后的最后一步，线下签字交付才算结束 */
+    private LocalDateTime takenAt;
+
+    /** 取走登记经办人（点位负责人或系统管理员） */
+    private Long takenBy;
+
+    /** 判丢满 3 天催办时间：非空表示已提醒过站点，不重复打扰 */
+    private LocalDateTime lostRemindAt;
+
+    /** 转入「待归还」的时间：14 天提醒、30 天作废都按这个时间起算 */
+    private LocalDateTime returningAt;
+
+    /** 待归还满 14 天的催办时间：非空表示已催过点位，不重复打扰 */
+    private LocalDateTime returningRemindAt;
+
+    /** 系统自动归档时间（满 30 天 / 取走后 7 天） */
+    private LocalDateTime autoArchivedAt;
+
     private String takedownReason;
 
-    /** 下架时间 */
     private LocalDateTime takedownAt;
 
-    /** 执行下架的管理员用户 ID */
     private Long takedownBy;
 
-    /** 申诉状态：被下架的发布者可申诉，记录申诉处理进度 */
     private Integer appealStatus;
 
-    /** 申诉理由 */
     private String appealReason;
 
-    /** 申诉时间 */
     private LocalDateTime appealAt;
 
-    /** 创建时间，插入时自动填充 */
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createdAt;
 
-    /** 更新时间，插入/更新时自动填充 */
     @TableField(fill = FieldFill.INSERT_UPDATE)
     private LocalDateTime updatedAt;
 }

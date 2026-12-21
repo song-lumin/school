@@ -6,94 +6,83 @@ import com.school.lostfound.entity.FoundItem;
 import com.school.lostfound.vo.ClaimApplyVO;
 import com.school.lostfound.vo.DropPointVO;
 import com.school.lostfound.vo.InventoryItemVO;
+import com.school.lostfound.vo.LostItemVO;
+import com.school.lostfound.vo.SiteLiabilityVO;
 
 import java.util.List;
 
-/**
- * 失物招领点服务接口 —— 线下"投放点/保管点"的管理与台账能力。
- * <p>
- * 业务背景：拾获人不会永远替失主保管物品，系统设计了"投放点"机制：
- * 拾获人把物品投放到校内固定保管点（如宿管站、保卫处服务台），
- * 由投放点管理员签收入库、代为保管，认领人再到点内领取。
- * 这就产生三类线下业务，系统为其提供线上台账：
- * 1. 投放点信息维护（增删改查，前台展示给用户看"哪里可以投/领"）；
- * 2. 入库签收：拾获人点击"已投放"后，点内管理员核对并签收；
- * 3. 库存盘点：查看点内现存物品、待签收物品、待领取的认领单。
- */
 public interface DropPointService {
-    /**
-     * 查询全部投放点（前台下拉选择、地图/列表展示共用）。
-     *
-     * @return 投放点列表（含名称、位置、开放时间、当前库存数等）
-     */
     List<DropPointVO> listAll();
 
-    /**
-     * 查询单个投放点详情。
-     *
-     * @param id 投放点 ID
-     * @return 投放点详情 VO；不存在时抛业务异常
-     */
     DropPointVO getById(Long id);
 
-    /**
-     * 新建投放点（管理员操作）。
-     *
-     * @param request 投放点信息（名称、位置、负责人等）
-     * @return 创建成功的投放点 VO
-     */
     DropPointVO create(DropPointRequest request);
 
-    /**
-     * 修改投放点信息。
-     *
-     * @param id      投放点 ID
-     * @param request 新的字段值
-     * @return 更新后的投放点 VO
-     */
     DropPointVO update(Long id, DropPointRequest request);
 
-    /**
-     * 删除投放点。若点内仍有在库物品，实现类应拒绝删除或要求先转移，
-     * 防止出现"物品挂在已不存在的投放点"的悬空数据。
-     *
-     * @param id 投放点 ID
-     */
     void delete(Long id);
 
-    /**
-     * 查询某投放点"待签收"的物品：拾获人已点击"已投放"但点内管理员
-     * 尚未核对签收的物品，供投放点工作台展示。
-     *
-     * @param dropPointId 投放点 ID
-     * @return 待签收物品列表
-     */
-    List<FoundItem> getPendingItems(Long dropPointId);
+    List<FoundItem> getPendingItems(Long dropPointId, Long operatorId);
 
-    /**
-     * 查询某投放点"待领取"的认领单：审核已通过、等认领人到点取件的记录，
-     * 供点内管理员核对身份后放行物品。
-     *
-     * @param dropPointId 投放点 ID
-     * @return 待领取认领单列表
-     */
-    List<ClaimApplyVO> getPendingPickups(Long dropPointId);
+    List<ClaimApplyVO> getPendingPickups(Long dropPointId, Long operatorId);
 
-    /**
-     * 投放点签收/核对物品：管理员核对实物与系统记录一致后确认签收，
-     * 物品状态随之流转（如"已入库"）；签收人（operatorId）入账留痕。
-     *
-     * @param dropPointId 投放点 ID（校验物品确实投放到该点）
-     * @param request     签收信息（物品 ID、核对结果、备注等）
-     * @param operatorId  操作的投放点管理员 ID，写入台账
-     */
     void checkItem(Long dropPointId, CheckRequest request, Long operatorId);
 
+    /** 误领/冒领物品归还入库：待归还(7) → 公开待认领(1)；已定责为「物品损坏」的一律作废(0)，返回 "VOIDED" */
+    String returnIn(Long dropPointId, Long itemId, Long operatorId);
+
+    /** 丢失待查物品找回：只把丢失管理标成「已找回」，物品不重新公开、不重开认领，实物线下自取 */
+    String lostRecovered(Long dropPointId, Long itemId, Long operatorId);
+
+    /** 丢失待查物品确认丢失：丢失(8) → 归档(4)，这一单在此彻底结束 */
+    String lostConfirmed(Long dropPointId, Long itemId, Long operatorId);
+
+    /** 失主已取走：找回之后的最后一步，登记取走人、交付说明与经办人，奖励按件只结算一次 */
+    String lostTaken(Long itemId, Long operatorId, com.school.lostfound.dto.LostTakenRequest request);
+
+    /** 丢失管理清单：state = all / pending(未找回) / recovered(已找回) / closed(已确认丢失归档) */
+    List<LostItemVO> listLostItems(String state, Long operatorId);
+
+    /** 认定「站点保管不当」：生成线下赔偿 / 督办记录并通知站点负责人，不计学生诚信分 */
+    SiteLiabilityVO flagSiteCustody(Long itemId, String description, Long operatorId);
+
+    /** 站点保管督办清单：系统管理员看全校，点位管理员看自己名下 */
+    List<SiteLiabilityVO> listSiteLiabilities(Integer status, Long operatorId);
+
+    /** 督办处置完成：站点说明保管经过、完成赔偿或整改 */
+    void resolveSiteLiability(Long id, String note, Long operatorId);
+
+    List<InventoryItemVO> getInventory(Long dropPointId, Long operatorId);
+
     /**
-     * 查询某投放点的在库物品清单（盘点用）。
-     *
-     * @param dropPointId 投放点 ID
-     * @return 库存明细列表（含入库时间、状态、关联认领单情况）
+     * 入库核验：待入库(6) → 公开(1)。
+     * 补齐分类、防伪问题与答案、贵重与柜号、实际拾获者，同时给拾获者结算「发布 1 分」。
      */
-    List<InventoryItemVO> getInventory(Long dropPointId);
+    void intakeItem(Long dropPointId, Long itemId, com.school.lostfound.dto.ItemIntakeRequest request, Long operatorId);
+
+    /**
+     * 改题：公开待认领(1) 的物品重新拟定防伪问题与答案。
+     * 还挂着待审申请时不允许改 —— 申请人答的是旧题，改完等于偷偷换了考题。
+     */
+    void updateQuestion(Long dropPointId, Long itemId, com.school.lostfound.dto.ItemQuestionRequest request, Long operatorId);
+
+    /**
+     * 无参考答案的物品清单：状态 6 待入库 / 1 公开待认领，且 claim_question 或 reference_answer 为空。
+     * 给点位一个「批量补题」入口，否则老物品只能靠规则估分，AI 判读永远用不上。
+     */
+    List<InventoryItemVO> listItemsWithoutAnswer(Long dropPointId, Long operatorId);
+
+    /**
+     * 批量补题：一次提交多条 {itemId, question, answer}，跳过不合法的行并返回成功条数与失败明细。
+     * 只允许状态 6 / 1 且没有待审申请的物品，避免改到正在被答题的那一道。
+     */
+    java.util.Map<String, Object> batchUpdateQuestions(Long dropPointId,
+                                                      com.school.lostfound.dto.BatchQuestionRequest request,
+                                                      Long operatorId);
+
+    /**
+     * 点位移交：把源站点在库（6 待入库 / 1 公开 / 7 待归还）的物品整体移交给目标站点，
+     * 连同未入库物品的送交记录一起转，并通知拾获者、目标站点负责人。源站点一件不留。
+     */
+    java.util.Map<String, Object> transferItems(Long fromPointId, Long toPointId, String reason, Long operatorId);
 }

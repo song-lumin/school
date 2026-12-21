@@ -13,7 +13,7 @@
       <div class="image-search-head">
         <div>
           <h2>用图片寻找相似物品</h2>
-          <p>基于已登记物品照片的视觉相似度排序，不是物品语义识别</p>
+          <p>用已登记照片做 64 位指纹比对：差 ≤18 位（约 72% 一致）才算像，纯色图与截图不会被硬判成相似</p>
         </div>
         <el-select v-model="imageCategory" clearable placeholder="全部分类" class="image-category">
           <el-option v-for="category in ITEM_CATEGORIES" :key="category" :label="category" :value="category" />
@@ -29,10 +29,12 @@
           <el-image v-if="result.item.images?.[0]" :src="result.item.images[0]" fit="cover" />
           <div v-else class="image-result-placeholder"><el-icon><Box /></el-icon></div>
           <span class="image-result-copy"><strong>{{ result.item.title }}</strong><small>{{ result.item.foundLocation }}</small></span>
-          <el-tag size="small" type="success">相似 {{ result.similarity }}%</el-tag>
+          <el-tag size="small" :type="result.distance <= 10 ? 'success' : 'info'">
+            距离 {{ result.distance }} 位 · {{ result.similarity }}%
+          </el-tag>
         </button>
       </div>
-      <el-empty v-else-if="imageSearched" description="没有找到足够相似的图片" :image-size="52" />
+      <el-empty v-else-if="imageSearched" description="没有找到足够相似的在库物品，换一张主体清楚、背景干净的照片再试" :image-size="52" />
     </el-card>
     <div class="filter-bar">
       <div class="filter-search">
@@ -66,6 +68,7 @@
                 <template #error><div class="visual-fallback"><el-icon><Search /></el-icon></div></template>
               </el-image>
               <div v-else class="visual-fallback"><el-icon><Search /></el-icon></div>
+              <span v-if="(notice.images?.length || 0) > 1" class="visual-count">共 {{ notice.images!.length }} 张</span>
               <span class="visual-category">{{ notice.category }}</span>
               <span class="visual-status" :data-status="notice.status">{{ NOTICE_STATUS_MAP[notice.status]?.text }}</span>
             </div>
@@ -171,13 +174,13 @@ const imageCategory = ref('')
 const imageSearching = ref(false)
 const imageSearched = ref(false)
 const selectedImageName = ref('')
-const imageResults = ref<Array<{ item: import('@/types').FoundItem; similarity: number }>>([])
+const imageResults = ref<Array<{ item: import('@/types').FoundItem; similarity: number; distance: number }>>([])
 
 const queryForm = reactive({
   keyword: '',
   category: '',
   page: 1,
-  size: 10
+  size: 12
 })
 
 const publishDialogVisible = ref(false)
@@ -224,6 +227,7 @@ const fetchNotices = async () => {
     const res = await lostNoticeApi.list({
       keyword: queryForm.keyword || undefined,
       category: queryForm.category || undefined,
+      status: 0,
       page: queryForm.page,
       size: queryForm.size
     })
@@ -342,11 +346,13 @@ onMounted(fetchNotices)
 .notice-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 17px; align-items: start; }
 .card-wrap { position: relative; }
 .card-delete { position: absolute; top: 10px; right: 10px; z-index: 2; }
-.notice-card { display: block; overflow: hidden; padding: 0; border: 0; background: #fff; color: inherit; text-align: left; cursor: pointer; transition: transform .18s ease, box-shadow .18s ease; }
+.notice-card { display: block; width: 100%; box-sizing: border-box; overflow: hidden; padding: 0; border: 0; background: #fff; color: inherit; text-align: left; cursor: pointer; transition: transform .18s ease, box-shadow .18s ease; }
 .notice-card:hover { transform: translateY(-3px); box-shadow: 0 10px 24px rgb(33 64 48 / 10%); }
 .notice-card:focus-visible { outline: 3px solid #26745c; outline-offset: 3px; }
 .notice-visual { position: relative; display: grid; place-items: center; height: 170px; overflow: hidden; }
-.notice-visual .el-image, .notice-visual :deep(.el-image__inner) { width: 100%; height: 100%; transition: transform .35s ease; }
+/* 图片按原始比例铺满卡片：绝对定位 + object-fit，避免宽图撑破卡片盖住右邻 */
+.notice-visual > .el-image { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.notice-visual > .el-image :deep(.el-image__inner) { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform .35s ease; }
 .notice-card:hover .notice-visual :deep(.el-image__inner) { transform: scale(1.04); }
 .visual-fallback { display: grid; place-items: center; width: 100%; height: 100%; color: rgb(255 255 255 / 82%); }
 .visual-fallback .el-icon { font-size: 46px; }
@@ -355,10 +361,12 @@ onMounted(fetchNotices)
 .visual-blue { background: #7899a5; }
 .visual-yellow { background: #c3a668; }
 .visual-category { position: absolute; right: 11px; bottom: 10px; padding: 5px 9px; background: rgb(255 255 255 / 90%); color: #43564b; font-size: 11px; }
+.visual-count { position: absolute; left: 11px; bottom: 10px; padding: 4px 8px; background: rgb(35 58 47 / 72%); color: #fff; font-size: 11px; letter-spacing: .02em; }
 .visual-status { position: absolute; top: 10px; left: 11px; padding: 4px 8px; font-size: 11px; font-weight: 550; color: #fff; }
 .visual-status[data-status='0'] { background: rgb(38 116 92 / 92%); }
 .visual-status[data-status='1'] { background: rgb(90 115 138 / 92%); }
 .visual-status[data-status='2'] { background: rgb(120 132 124 / 88%); }
+.visual-status[data-status='3'] { background: rgb(158 92 78 / 92%); }
 .notice-card-copy { display: flex; flex-direction: column; gap: 7px; padding: 13px 14px 15px; }
 .notice-title { overflow: hidden; color: #2c3933; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .notice-location { display: flex; align-items: center; gap: 5px; overflow: hidden; color: #85928b; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }

@@ -2,6 +2,10 @@ package com.school.lostfound.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.school.lostfound.service.AdminService;
+import com.school.lostfound.service.ClaimService;
+import com.school.lostfound.service.LostLifecycleService;
+import com.school.lostfound.service.ReportService;
+import com.school.lostfound.service.impl.ReturningLifecycleService;
 import com.school.lostfound.vo.DashboardVO;
 import com.school.lostfound.vo.ExpireWarningVO;
 import com.school.lostfound.vo.Result;
@@ -13,34 +17,17 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 import java.util.Map;
 
-/**
- * 管理员后台接口（/api/admin）—— 给管理员角色用的"管理控制台"。
- * <p>
- * 为什么需要它：普通用户的日常操作（发布、认领）之外，平台还需要一个
- * 人工治理入口，本 Controller 集中了管理端四类能力：
- * 1. 用户治理：分页检索用户、调整角色（USER/ADMIN）、封禁/解封账号；
- * 2. 数据大盘：物品量、认领成功率等统计指标，供图表/数字卡片展示；
- * 3. 超期预警：查看定时任务（ExpireWarningTask）标记的临期/超期物品，跟进线下处置；
- * 4. 信用仲裁：人工调整用户信用分、回滚误发的分数、查询某用户全部信用流水。
- * <p>
- * 权限：接口级权限由 SecurityConfig 的过滤器链 + @PreAuthorize 控制，
- * 非管理员访问返回 403。用户身份一律从 JWT（Authentication）解析，不信任前端传参。
- * <p>
- * 谁调用：前端管理员后台（用户管理、数据大盘、超期预警、信用管理等页面）。
- */
-@RestController    //类里面所有接口方法，返回的东西都会自动转成 JSON 给前端
+@RestController
 @RequestMapping("/api/admin")
 @RequiredArgsConstructor
 public class AdminController {
 
     private final AdminService adminService;
+    private final LostLifecycleService lostLifecycleService;
+    private final ClaimService claimService;
+    private final ReportService reportService;
+    private final ReturningLifecycleService returningLifecycleService;
 
-    /**
-     * 分页查询用户列表。
-     * 路由：GET /api/admin/users（需管理员）
-     * 做什么：按关键词（用户名/学号模糊匹配）、角色、账号状态筛选用户，分页返回（脱敏 VO）。
-     * 谁调用：前端后台-用户管理页的列表与搜索。
-     */
     @GetMapping("/users")
     public Result<IPage<UserVO>> listUsers(@RequestParam(required = false) String keyword,
                                            @RequestParam(required = false) String role,
@@ -50,13 +37,6 @@ public class AdminController {
         return Result.success(adminService.listUsers(keyword, role, status, page, size));
     }
 
-    /**
-     * 修改用户角色。
-     * 路由：PUT /api/admin/users/{id}/role（需管理员）
-     * 做什么：把目标用户升为 ADMIN 或降为 USER；注意该用户旧 JWT 里仍带原角色，
-     * 重新登录后才生效（JWT 无状态）。
-     * 谁调用：前端后台-用户管理页的角色下拉操作。
-     */
     @PutMapping("/users/{id}/role")
     public Result<Void> updateUserRole(@PathVariable Long id,
                                        @RequestBody Map<String, String> body) {
@@ -64,12 +44,6 @@ public class AdminController {
         return Result.success("角色更新成功", null);
     }
 
-    /**
-     * 封禁 / 解封账号。
-     * 路由：PUT /api/admin/users/{id}/status（需管理员）
-     * 做什么：status=0 封禁（禁止登录）、1 解封；用于处理违规行为。
-     * 谁调用：前端后台-用户管理页的封禁/解封按钮。
-     */
     @PutMapping("/users/{id}/status")
     public Result<Void> updateUserStatus(@PathVariable Long id,
                                          @RequestBody Map<String, Integer> body) {
@@ -77,36 +51,72 @@ public class AdminController {
         return Result.success("状态更新成功", null);
     }
 
-    /**
-     * 管理端数据大盘。
-     * 路由：GET /api/admin/dashboard（需管理员）
-     * 做什么：一次性返回物品总数/各状态数量、认领成功率、用户数、今日新增等统计指标。
-     * 谁调用：前端后台首页的图表与数字卡片。
-     */
     @GetMapping("/dashboard")
     public Result<DashboardVO> getDashboard() {
         return Result.success(adminService.getDashboard());
     }
 
-    /**
-     * 超期预警列表。
-     * 路由：GET /api/admin/expire-warnings（需管理员）
-     * 做什么：返回定时任务 ExpireWarningTask 每日标记的"临近超期/已超期"物品，
-     * 提醒管理员跟进线下处置（催促领取、转投放点保管等）。
-     * 谁调用：前端后台-超期预警页面。
-     */
+    /** 一键提醒待办：type=CLAIM 提醒物品发布人审认领，type=DISPUTE 提醒点位负责人处理工单 */
+    @PostMapping("/remind-pending")
+    public Result<Integer> remindPending(@RequestParam String type) {
+        int sent = adminService.remindPending(type);
+        return Result.success(sent == 0 ? "当前没有待办，无需提醒" : "已提醒 " + sent + " 人", sent);
+    }
+
+    /** 物品详情的管理员视图：只催办这一件的发布人 */
+    @PostMapping("/items/{itemId}/remind-claims")
+    public Result<Integer> remindItemClaims(@PathVariable Long itemId) {
+        int sent = adminService.remindItemClaims(itemId);
+        return Result.success(sent == 0 ? "该物品没有待审核的申请" : "已提醒发布人审核", sent);
+    }
+
+    /** 手动跑一次认领单兜底对账：物品已下架还挂着的申请，一次清干净 */
+    @PostMapping("/claims/reconcile")
+    public Result<Integer> reconcileClaims() {
+        int n = claimService.reconcileClosedItemApplies();
+        return Result.success(n == 0 ? "没有需要终止的申请" : "已终止 " + n + " 笔并通知本人", n);
+    }
+
+    /** 手动跑一次认领审核 SLA 催办（每小时也自动跑一次）：超 24h 未审的先催点位，之后升级管理员 */
+    @PostMapping("/claims/escalate")
+    public Result<Integer> escalatePendingReviews() {
+        int n = claimService.escalatePendingReviews();
+        return Result.success(n == 0 ? "当前没有超时未审的认领" : "已催办 " + n + " 笔待审认领", n);
+    }
+
+    /** 手动跑一次举报处置 SLA 催办（每小时也自动跑一次） */
+    @PostMapping("/reports/escalate")
+    public Result<Integer> escalateUnhandledReports() {
+        int n = reportService.escalateUnhandledReports();
+        return Result.success(n == 0 ? "当前没有超时未处置的举报" : "已催办 " + n + " 条举报", n);
+    }
+
+    /** 手动释放超期未取件（默认 30 天）：演示与补跑用 */
+    @PostMapping("/pickups/release-stale")
+    public Result<Integer> releaseStalePickups(@RequestParam(defaultValue = "30") int days) {
+        int n = claimService.releaseStalePickups(days);
+        return Result.success(n == 0 ? "没有超期未取件的申请" : "已释放 " + n + " 笔，物品重新公开", n);
+    }
+
+    /** 手动跑一次丢失件巡检：3 天催办 / 30 天归档 / 取走后 7 天归档，返回处理条数 */
+    @PostMapping("/lost/sweep")
+    public Result<java.util.Map<String, Object>> sweepLost() {
+        java.util.Map<String, Object> r = lostLifecycleService.sweep();
+        return Result.success("巡检完成", r);
+    }
+
+    /** 手动跑一次待归还巡检：14 天催点位 / 30 天自动作废（每天 03:55 也自动跑） */
+    @PostMapping("/returning/sweep")
+    public Result<java.util.Map<String, Object>> sweepReturning() {
+        java.util.Map<String, Object> r = returningLifecycleService.sweep();
+        return Result.success("巡检完成", r);
+    }
+
     @GetMapping("/expire-warnings")
     public Result<List<ExpireWarningVO>> getExpireWarnings() {
         return Result.success(adminService.getExpireWarnings());
     }
 
-    /**
-     * 人工调整用户信用分。
-     * 路由：PUT /api/admin/users/{id}/credit（需管理员）
-     * 做什么：把目标用户信用分直接调整为 newScore（非增减），用于争议仲裁后的强制矫正；
-     * 调整差额会写入 CreditLog 流水，记录操作人便于审计。
-     * 谁调用：前端后台-信用管理页。
-     */
     @PutMapping("/users/{id}/credit")
     public Result<Void> adjustCredit(@PathVariable Long id,
                                      @RequestBody Map<String, Object> body,
@@ -118,24 +128,11 @@ public class AdminController {
         return Result.success("积分调整成功", null);
     }
 
-    /**
-     * 查询某用户的信用流水。
-     * 路由：GET /api/admin/users/{id}/credit-logs（需管理员）
-     * 做什么：返回该用户全部信用变动记录（加分/扣分/调整/回滚），供核查争议时追溯。
-     * 谁调用：前端后台-用户信用详情弹窗。
-     */
     @GetMapping("/users/{id}/credit-logs")
     public Result<java.util.List<com.school.lostfound.entity.CreditLog>> userCreditLogs(@PathVariable Long id) {
         return Result.success(adminService.userCreditLogs(id));
     }
 
-    /**
-     * 信用分回滚（冲正）。
-     * 路由：POST /api/admin/credits/rollback（需管理员）
-     * 做什么：撤销一次已发放的信用分，用于驳回认领、纠正误判等场景；
-     * 记录操作管理员 ID，保证每次冲正可审计。
-     * 谁调用：前端后台-信用管理页的"回滚"操作。
-     */
     @PostMapping("/credits/rollback")
     public Result<Void> rollbackCredit(@RequestBody Map<String, Object> request,
                                        Authentication authentication) {

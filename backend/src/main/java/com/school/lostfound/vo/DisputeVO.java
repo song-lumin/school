@@ -6,48 +6,70 @@ import lombok.Data;
 import java.time.LocalDateTime;
 import java.util.List;
 
-/**
- * 争议申诉 VO
- *
- * 功能：封装一条争议/申诉记录的展示数据。用户对认领结果有异议
- * （如物品被错误认领、冒领）时提交争议，VO 在实体 Dispute 基础上
- * 补充了申请人姓名、争议物品标题，供管理员端直接展示。
- *
- * 使用位置：管理员"争议处理"页面、用户"我的申诉"列表。
- */
 @Data
 public class DisputeVO {
     private Long id;
-    /** 发起申诉的用户 ID */
     private Long applicantId;
-    /** 申诉人姓名（关联查询补充） */
     private String applicantName;
-    /** 关联的认领申请 ID */
+    private String applicantPhone;
     private Long applyId;
-    /** 争议物品 ID */
     private Long itemId;
-    /** 物品标题（关联查询补充） */
     private String itemTitle;
-    /** 争议类型（如错误认领、物品损坏等） */
     private String disputeType;
-    /** 争议描述 */
     private String description;
-    /** 举证图片列表 */
     private List<String> evidenceImages;
-    /** 处理状态：0=待处理 1=已处理 */
     private Integer status;
-    /** 管理员处理意见 */
     private String handlerNote;
-    /** 处理人 ID */
+    private String handleResult;
     private Long handlerId;
-    /** 处理时间 */
     private LocalDateTime handledAt;
     private LocalDateTime createdAt;
 
-    /**
-     * 由实体构造 VO 并补充申诉人姓名与物品标题（逐字段赋值，
-     * 因实体中没有这两个关联字段，无法用 BeanUtils 自动拷贝）。
-     */
+    /** 站点现场核验陈述（只写事实） */
+    private String pointCheckNote;
+    private Long pointCheckerId;
+    private String pointCheckerName;
+    private LocalDateTime pointCheckedAt;
+
+    /** 关联投放点信息，便于管理员核查与回避判断 */
+    private Long dropPointId;
+    private String dropPointName;
+    private String dropPointAdminName;
+    private String dropPointAdminPhone;
+    /** 定责人是否即该点位负责人（true 表示应回避） */
+    private Boolean selfReviewRisk;
+    /** 待处理工单已等待小时数：站点不在岗时用来判断是否该由系统侧兜底 */
+    private Integer pendingHours;
+    /** 现场核验是否由非本点位负责人代填（站点不在岗，由系统管理员电话核实后代填） */
+    private Boolean pointCheckStandIn;
+
+    /** 最近一次催办时间（站点超 24h 未回填） */
+    private LocalDateTime pointEscalatedAt;
+    /** 已催办次数 */
+    private Integer pointRemindCount;
+    /** 定责时站点仍未回填，强制标记 1 = 站点未响应 */
+    private Integer siteUnresponsive;
+    /** 站点未响应标记时间 */
+    private LocalDateTime siteUnresponsiveAt;
+    /** 是否已超过站点回填 SLA（24h）且仍未回填 */
+    private Boolean pointSlaOverdue;
+
+    /** 站点结案结论码 */
+    private String siteVerdict;
+    /** 站点结论的中文说明 */
+    private String siteVerdictText;
+    /** 站点建议的物品处置 */
+    private String siteDispose;
+    /** 按结论推导的应回滚项 */
+    private String siteSuggestItems;
+    /** 需系统复核 */
+    private Integer needReview;
+    private LocalDateTime siteResolvedAt;
+    /** 系统实际执行的回滚项 */
+    private String creditActualItems;
+    private Long creditHandlerId;
+    private LocalDateTime creditHandledAt;
+
     public static DisputeVO fromEntity(Dispute d, String applicantName, String itemTitle) {
         DisputeVO vo = new DisputeVO();
         vo.setId(d.getId());
@@ -61,9 +83,25 @@ public class DisputeVO {
         vo.setEvidenceImages(d.getEvidenceImages());
         vo.setStatus(d.getStatus());
         vo.setHandlerNote(d.getHandlerNote());
+        vo.setHandleResult(d.getHandleResult());
         vo.setHandlerId(d.getHandlerId());
         vo.setHandledAt(d.getHandledAt());
         vo.setCreatedAt(d.getCreatedAt());
+        vo.setPointCheckNote(d.getPointCheckNote());
+        vo.setPointCheckerId(d.getPointCheckerId());
+        vo.setPointCheckedAt(d.getPointCheckedAt());
+        vo.setPointEscalatedAt(d.getPointEscalatedAt());
+        vo.setPointRemindCount(d.getPointRemindCount());
+        vo.setSiteUnresponsive(d.getSiteUnresponsive());
+        vo.setSiteUnresponsiveAt(d.getSiteUnresponsiveAt());
+        vo.setSiteVerdict(d.getSiteVerdict());
+        vo.setSiteDispose(d.getSiteDispose());
+        vo.setSiteSuggestItems(d.getSiteSuggestItems());
+        vo.setNeedReview(d.getNeedReview());
+        vo.setSiteResolvedAt(d.getSiteResolvedAt());
+        vo.setCreditActualItems(d.getCreditActualItems());
+        vo.setCreditHandlerId(d.getCreditHandlerId());
+        vo.setCreditHandledAt(d.getCreditHandledAt());
         return vo;
     }
 }

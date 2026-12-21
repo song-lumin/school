@@ -52,6 +52,14 @@ public class LostNoticeController {
         return Result.success(lostNoticeService.getById(id));
     }
 
+    @PutMapping("/{id}")
+    public Result<LostNoticeVO> updateNotice(@PathVariable Long id,
+                                             @Validated @RequestBody LostNoticeRequest request,
+                                             Authentication authentication) {
+        Long userId = (Long) authentication.getPrincipal();
+        return Result.success(lostNoticeService.update(id, request, userId));
+    }
+
     @PutMapping("/{id}/close")
     public Result<LostNoticeVO> close(@PathVariable Long id, Authentication authentication) {
         Long userId = (Long) authentication.getPrincipal();
@@ -64,7 +72,7 @@ public class LostNoticeController {
         return Result.success(lostNoticeService.smartMatch(id, userId));
     }
 
-    /** 迭代一 V2.0 智能匹配：时间±3天 + 地点相似 + 关键词加权评分 */
+    /** Sprint2 智能匹配：时间±3天 + 地点相似 + 关键词加权评分 */
     @GetMapping("/{id}/matches/v2")
     public Result<List<MatchResultVO>> smartMatchV2(@PathVariable Long id, Authentication authentication) {
         Long userId = (Long) authentication.getPrincipal();

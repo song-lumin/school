@@ -1,32 +1,64 @@
-<!--
-  App.vue —— 应用根组件
-  功能：整个 Vue 应用的最顶层容器，所有页面都渲染在其中的 <router-view> 里。
-  作用：由 main.ts 创建应用实例时挂载，本身不包含业务逻辑，只负责：
-    1) 提供路由出口（router-view），根据当前 URL 切换显示不同页面；
-    2) 定义全局基础样式（CSS Reset + 全局字体）。
--->
 <template>
-  <!-- 路由出口：当前路由匹配到的页面组件会渲染在这里 -->
-  <router-view />
+  <div class="app-shell">
+    <div class="route-progress" :class="{ active: routeLoading }"></div>
+    <router-view />
+  </div>
 </template>
 
 <script setup lang="ts">
-// 根组件没有自身状态与逻辑，使用空 <script setup> 即可
+import { ref } from 'vue'
+import router from '@/router'
+
+// 点击菜单立刻给出反馈：顶部细进度条，切完自动收起
+const routeLoading = ref(false)
+let hideTimer: number | undefined
+
+router.beforeEach(() => {
+  routeLoading.value = true
+  if (hideTimer) window.clearTimeout(hideTimer)
+})
+
+router.afterEach(() => {
+  if (hideTimer) window.clearTimeout(hideTimer)
+  hideTimer = window.setTimeout(() => {
+    routeLoading.value = false
+  }, 200)
+})
 </script>
 
 <style>
-/* 全局样式 Reset：清除浏览器默认的 margin/padding，统一盒模型为 border-box，
-   避免不同浏览器默认样式差异导致布局错位 */
 * {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
 }
 
-/* 根元素撑满整个视口高度（配合需要全屏/滚动的页面布局），
-   并设置全局字体族：优先系统字体，保证各平台观感一致 */
 html, body, #app {
   height: 100%;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+.app-shell {
+  height: 100%;
+}
+
+.route-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 3000;
+  height: 3px;
+  width: 100%;
+  background: linear-gradient(90deg, #26745c, #3fa884);
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.25s ease-out, opacity 0.2s ease-out;
+}
+
+.route-progress.active {
+  transform: scaleX(1);
+  opacity: 1;
 }
 </style>

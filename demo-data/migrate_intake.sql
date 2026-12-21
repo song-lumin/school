@@ -1,0 +1,1 @@
+ALTER TABLE found_item MODIFY COLUMN claim_question varchar(500) NOT NULL DEFAULT '' COMMENT 'fangwei wenti';

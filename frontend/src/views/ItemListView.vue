@@ -21,7 +21,7 @@
       <el-select v-model="queryForm.category" placeholder="全部分类" clearable style="width: 136px" @change="handleSearch">
         <el-option v-for="c in ITEM_CATEGORIES" :key="c" :label="c" :value="c" />
       </el-select>
-      <el-select v-model="queryForm.dropPointId" placeholder="全部投放点" clearable style="width: 150px" @change="handleSearch">
+      <el-select v-if="userStore.isAdmin || userStore.isPointAdmin" v-model="queryForm.dropPointId" placeholder="全部投放点" clearable style="width: 150px" @change="handleSearch">
         <el-option v-for="p in dropPoints" :key="p.id" :label="p.name" :value="p.id" />
       </el-select>
       <el-select v-if="userStore.isLoggedIn" v-model="queryForm.itemStatus" placeholder="全部状态" clearable style="width: 140px" @change="handleSearch">
@@ -57,7 +57,7 @@
             <div class="found-card-copy">
               <span class="found-title">{{ item.title }}</span>
               <span class="found-location"><el-icon><Location /></el-icon>{{ item.foundLocation || '地点未填写' }}</span>
-              <span class="found-meta">{{ formatTime(item.foundTime) }}<template v-if="item.dropPointName"> · {{ item.dropPointName }}</template></span>
+              <span class="found-meta">{{ describeFoundTime(item.foundTime, item.foundTimePrecision, item.foundTimeText) }}<template v-if="item.dropPointName"> · {{ item.dropPointName }}</template></span>
             </div>
           </button>
         </div>
@@ -85,6 +85,7 @@ import { useUserStore } from '@/stores/user'
 import { ITEM_STATUS_MAP, ITEM_CATEGORIES } from '@/types'
 import type { FoundItem, DropPoint, ItemQueryRequest } from '@/types'
 import { categoryTone } from '@/utils/placeholder'
+import { describeFoundTime } from '@/utils/foundTime'
 
 const userStore = useUserStore()
 const loading = ref(false)
@@ -103,11 +104,6 @@ const queryForm = reactive<ItemQueryRequest>({
 
 const firstImage = (item: FoundItem) => item.images?.[0]
 const isPlaceholderImage = (src: string) => src.includes('example.com')
-
-const formatTime = (time: string) => {
-  if (!time) return '-'
-  return time.replace('T', ' ').slice(0, 16)
-}
 
 const fetchItems = async () => {
   loading.value = true
@@ -184,14 +180,17 @@ onMounted(() => {
 .filter-bar .el-select { width: 140px; }
 
 .list-body { min-height: 300px; }
-.item-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 17px; align-items: start; }
+.item-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 17px; align-items: stretch; }
 .card-wrap { position: relative; }
 .card-delete { position: absolute; top: 10px; right: 10px; z-index: 2; }
-.found-card { display: block; overflow: hidden; padding: 0; border: 0; background: #fff; color: inherit; text-align: left; cursor: pointer; transition: transform .18s ease, box-shadow .18s ease; }
+.card-wrap { display: flex; }
+.found-card { display: flex; flex-direction: column; width: 100%; height: 100%; box-sizing: border-box; overflow: hidden; padding: 0; border: 0; background: #fff; color: inherit; text-align: left; cursor: pointer; transition: transform .18s ease, box-shadow .18s ease; }
 .found-card:hover { transform: translateY(-3px); box-shadow: 0 10px 24px rgb(33 64 48 / 10%); }
 .found-card:focus-visible { outline: 3px solid #26745c; outline-offset: 3px; }
-.found-visual { position: relative; display: grid; place-items: center; height: 190px; overflow: hidden; }
-.found-visual .el-image, .found-visual :deep(.el-image__inner) { width: 100%; height: 100%; transition: transform .35s ease; }
+.found-visual { position: relative; display: grid; place-items: center; flex: 0 0 190px; height: 190px; overflow: hidden; }
+/* 图片铺满卡片固定框：宽图窄图都按 cover 裁切，避免每张卡片留白宽度不一 */
+.found-visual > .el-image { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.found-visual > .el-image :deep(.el-image__inner) { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform .35s ease; }
 .found-card:hover .found-visual :deep(.el-image__inner) { transform: scale(1.04); }
 .visual-fallback { display: grid; place-items: center; width: 100%; height: 100%; color: rgb(255 255 255 / 82%); }
 .visual-fallback .el-icon { font-size: 50px; }
@@ -206,10 +205,10 @@ onMounted(() => {
 .visual-status[data-status='3'] { background: rgb(90 115 138 / 92%); }
 .visual-status[data-status='5'], .visual-status[data-status='0'], .visual-status[data-status='4'] { background: rgb(120 132 124 / 88%); }
 .visual-status[data-status='6'] { background: rgb(198 128 38 / 92%); }
-.found-card-copy { display: flex; flex-direction: column; gap: 7px; padding: 13px 14px 15px; }
+.found-card-copy { display: flex; flex: 1 1 auto; flex-direction: column; gap: 7px; padding: 13px 14px 15px; }
 .found-title { overflow: hidden; color: #2c3933; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .found-location { display: flex; align-items: center; gap: 5px; overflow: hidden; color: #85928b; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.found-meta { color: #9aa69f; font-size: 12px; }
+.found-meta { overflow: hidden; color: #9aa69f; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 
 .pagination-wrapper { display: flex; justify-content: center; margin-top: 26px; }
 

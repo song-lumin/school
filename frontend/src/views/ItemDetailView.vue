@@ -37,6 +37,7 @@
           <div class="detail-status-row">
             <span class="status-chip" :data-status="item.itemStatus">{{ ITEM_STATUS_MAP[item.itemStatus]?.text || '未知' }}</span>
             <span v-if="item.perishable === 1" class="perish-chip">易腐品</span>
+            <span v-if="item.isValuable === 1" class="valuable-chip">贵重物品 · 储物柜保管</span>
             <span class="post-code-chip">招领编号 #{{ item.id }}</span>
             <span v-if="item.newUser" class="newbie-chip">新手发布</span>
           </div>
@@ -45,15 +46,32 @@
 
           <dl class="detail-facts">
             <div class="fact"><dt>拾取地点</dt><dd><el-icon><Location /></el-icon>{{ item.foundLocation || '未填写' }}</dd></div>
-            <div class="fact"><dt>拾取时间</dt><dd>{{ formatTime(item.foundTime) }}</dd></div>
+            <div class="fact"><dt>拾取时间</dt><dd>{{ describeFoundTime(item.foundTime, item.foundTimePrecision, item.foundTimeText) }}</dd></div>
             <div class="fact"><dt>发布人</dt><dd>{{ item.founderName || '匿名' }}</dd></div>
             <div class="fact"><dt>发布时间</dt><dd>{{ formatTime(item.publishedAt) }}</dd></div>
-            <div class="fact fact-wide"><dt>存放投放点</dt><dd>{{ item.dropPointName || '未指定' }}</dd></div>
+            <div class="fact fact-wide">
+              <dt>存放投放点</dt>
+              <dd>
+                {{ item.dropPointName || (item.pointLocked ? '认领审核通过后显示' : '未指定') }}
+                <span v-if="item.dropPointAdminPhone" class="point-contact">
+                  · {{ item.dropPointAdminName || '负责人' }} {{ item.dropPointAdminPhone }}
+                </span>
+                <small v-if="item.dropPointAdminPhone" class="point-contact-tip">到站前可先电话确认在架</small>
+              </dd>
+            </div>
             <div v-if="item.claimQuestion" class="fact fact-wide"><dt>防伪问题</dt><dd>{{ item.claimQuestion }}</dd></div>
           </dl>
 
           <div class="action-bar" v-if="userStore.isLoggedIn">
             <template v-if="isMyItem">
+              <el-button
+                v-if="item.itemStatus === 6"
+                type="warning"
+                :loading="acting"
+                @click="handleMarkPlaced"
+              >
+                我已送到点位
+              </el-button>
               <el-button
                 v-if="item.itemStatus === 1"
                 type="danger"
@@ -120,15 +138,24 @@
 
       <div v-if="canSeeClaims" class="claims-panel">
         <div class="claims-heading">
-          <h2>{{ isMyItem ? '收到的认领申请' : '该物品的认领申请（管理员视图）' }}</h2>
-          <el-button link type="primary" @click="$router.push('/claims')">全部管理 <el-icon><ArrowRight /></el-icon></el-button>
+          <h2>{{ isMyItem ? '收到的认领申请（只读）' : '该物品的认领申请（点位视图）' }}</h2>
+          <div v-if="!isMyItem" class="proxy-note">
+            答案由点位负责人核对，通过即发取件通知；取件完成后认领人 +1、拾获者 +3。
+          </div>
+          <div v-if="isMyItem && pendingClaimCount > 0" style="font-size: 13px; color: #b06a1f;">
+            待审核 {{ pendingClaimCount }} 条 · 点位负责人会核对答案，你不用处理
+          </div>
         </div>
-        <el-empty description="暂无申请" v-if="claims.length === 0" :image-size="60" />
+        <el-empty
+          :description="isMyItem ? '暂无申请：有人申请后点位会核对答案' : '暂无申请'"
+          v-if="claims.length === 0"
+          :image-size="60"
+        />
         <el-table v-else :data="claims" size="small">
           <el-table-column prop="claimerName" label="申请人" width="110" />
           <el-table-column label="答案与审核提示" min-width="220">
             <template #default="{ row }">
-              <div class="answer-review"><span>{{ row.answer }}</span><el-tag v-if="row.lowConfidence === 1" size="small" type="warning">低置信度建议</el-tag><small v-if="row.lowConfidence === 1">{{ row.confidenceReason }}</small></div>
+              <div class="answer-review"><span>{{ row.answer }}</span><el-tag size="small" effect="plain" type="info">{{ row.confidenceSource === 'AI' ? 'AI 判读' : '规则估分' }}</el-tag><el-tag v-if="row.lowConfidence === 1" size="small" type="warning">低置信度建议</el-tag><small v-if="row.lowConfidence === 1">{{ row.confidenceReason }}</small></div>
             </template>
           </el-table-column>
           <el-table-column label="来源" width="130">
@@ -140,14 +167,15 @@
           <el-table-column prop="createdAt" label="申请时间" width="160">
             <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
           </el-table-column>
-          <el-table-column prop="applyStatus" label="状态" width="90">
+          <el-table-column prop="applyStatus" label="状态" width="110">
             <template #default="{ row }">
               <el-tag size="small" :type="CLAIM_STATUS_MAP[row.applyStatus]?.type || 'info'">
                 {{ CLAIM_STATUS_MAP[row.applyStatus]?.text || '未知' }}
               </el-tag>
+              <el-tag v-if="row.reviewedByAdmin === 1" size="small" type="info" style="margin-left: 4px">点位审核</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="150">
+          <el-table-column v-if="canReviewHere" label="操作" width="140">
             <template #default="{ row }">
               <template v-if="row.applyStatus === 0">
                 <el-button link type="success" @click="handleApprove(row)">同意</el-button>
@@ -218,6 +246,10 @@
         <el-option label="其他" value="OTHER" />
       </el-select>
       <el-input v-model="reportDesc" type="textarea" :rows="3" placeholder="请描述问题" maxlength="500" show-word-limit />
+      <div style="margin-top: 10px">
+        <div style="font-size: 13px; color: #606266; margin-bottom: 6px">证据图片（可选）</div>
+        <EvidenceUpload v-model="reportEvidence" :max="6" />
+      </div>
       <template #footer>
         <el-button @click="reportDialogVisible = false">取消</el-button>
         <el-button type="danger" :loading="acting" @click="submitReport">提交举报</el-button>
@@ -249,10 +281,12 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { foundItemApi, claimApi, lostNoticeApi, reportApi, moderationApi } from '@/api'
+import EvidenceUpload from '@/components/EvidenceUpload.vue'
 import { useUserStore } from '@/stores/user'
 import { ITEM_STATUS_MAP, CLAIM_STATUS_MAP } from '@/types'
 import type { FoundItem, ClaimApply, LostNotice } from '@/types'
 import { categoryTone } from '@/utils/placeholder'
+import { describeFoundTime } from '@/utils/foundTime'
 
 const route = useRoute()
 const userStore = useUserStore()
@@ -262,6 +296,7 @@ const acting = ref(false)
 const item = ref<FoundItem | null>(null)
 const claims = ref<ClaimApply[]>([])
 const claimsForbidden = ref(false)
+const pendingClaimCount = computed(() => claims.value.filter(c => c.applyStatus === 0).length)
 
 const claimDialogVisible = ref(false)
 const claimAnswer = ref('')
@@ -280,6 +315,7 @@ const forwardPreview = ref<any>(null)
 const reportDialogVisible = ref(false)
 const reportType = ref('OTHER')
 const reportDesc = ref('')
+const reportEvidence = ref<string[]>([])
 const appealDialogVisible = ref(false)
 const appealReasonText = ref('')
 const adminTakedownDialogVisible = ref(false)
@@ -290,6 +326,9 @@ const isMyItem = computed(() => {
   return !!item.value && userStore.userInfo?.id === item.value.founderId
 })
 const isReviewer = computed(() => isMyItem.value || userStore.isAdmin || userStore.isPointAdmin)
+/** 能不能在这里点通过/驳回：只有物品所在点位的负责人和系统管理员；发布人只读 */
+const canReviewHere = computed(() =>
+  userStore.isAdmin || (userStore.isPointAdmin && !!item.value && !item.value.pointLocked))
 const canSeeClaims = computed(() => !!item.value && isReviewer.value && item.value.itemStatus !== 0 && !claimsForbidden.value)
 
 const isPlaceholderImage = (src: string) => src.includes('example.com')
@@ -372,6 +411,21 @@ const handleArchive = async () => {
   }
 }
 
+const handleMarkPlaced = async () => {
+  try {
+    await ElMessageBox.confirm('确认已经把东西交到点位（或放进投放箱）？点位入库核验后招领就会公开。',
+      '我已送到点位', { confirmButtonText: '已送到', cancelButtonText: '还没送', type: 'warning' })
+  } catch { return }
+  acting.value = true
+  try {
+    await foundItemApi.markPlaced(itemId.value)
+    ElMessage.success('已登记，等点位入库核验')
+    await fetchDetail()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '登记失败')
+  } finally { acting.value = false }
+}
+
 const handleClaim = async () => {
   if (!claimAnswer.value.trim()) {
     ElMessage.warning('请输入答案')
@@ -380,7 +434,7 @@ const handleClaim = async () => {
   claiming.value = true
   try {
     await claimApi.apply({ itemId: Number(itemId.value), answer: claimAnswer.value })
-    ElMessage.success('申请已提交，等待发布人审核')
+    ElMessage.success('申请已提交，等点位核对答案')
     claimDialogVisible.value = false
     claimAnswer.value = ''
   } catch (error) {
@@ -475,10 +529,16 @@ const submitReport = async () => {
   if (!reportDesc.value.trim()) { ElMessage.warning('请填写举报描述'); return }
   acting.value = true
   try {
-    await reportApi.create({ reportType: reportType.value, itemId: Number(itemId.value), description: reportDesc.value.trim() })
+    await reportApi.create({
+      reportType: reportType.value,
+      itemId: Number(itemId.value),
+      description: reportDesc.value.trim(),
+      evidenceImages: reportEvidence.value
+    })
     ElMessage.success('举报已提交，等待管理员审核')
     reportDialogVisible.value = false
     reportDesc.value = ''
+    reportEvidence.value = []
   } catch (e) { console.error(e) } finally { acting.value = false }
 }
 
@@ -548,6 +608,7 @@ onMounted(() => {
 .status-chip[data-status='3'] { background: #5a738a; }
 .status-chip[data-status='0'], .status-chip[data-status='4'], .status-chip[data-status='5'] { background: #78847c; }
 .perish-chip { padding: 5px 11px; background: #f6e3d8; color: #a04b32; font-size: 12px; font-weight: 550; }
+.valuable-chip { padding: 5px 11px; background: #e7eefb; color: #2f5b96; font-size: 12px; font-weight: 550; }
 .post-code-chip { display:inline-block; padding:2px 8px; background:#eef4ff0; color:#26745c; border:1px solid #cfe3d8; border-radius:4px; font-size:12px; font-weight:600; }
 .newbie-chip { padding: 5px 11px; background: #f3e9cf; color: #8d6d1f; font-size: 12px; font-weight: 550; }
 
@@ -560,11 +621,14 @@ onMounted(() => {
 .fact dt { color: #8a968f; font-size: 12px; }
 .fact dd { display: flex; align-items: center; gap: 5px; margin: 0; color: #2c3933; font-size: 14px; font-weight: 550; }
 .fact dd .el-icon { color: #6f8f7c; }
+.point-contact { color: #26745c; font-weight: 600; font-variant-numeric: tabular-nums; }
+.point-contact-tip { display: block; width: 100%; margin-top: 2px; color: #96a29b; font-size: 11px; font-weight: 400; }
 
 .action-bar { display: flex; flex-wrap: wrap; gap: 12px; margin-top: auto; padding-top: 26px; }
 
 .claims-panel { margin-top: 22px; padding: 22px 24px; background: #fff; border: 1px solid #e2e9e4; }
-.claims-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.claims-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 10px; }
+.proxy-note { flex-basis: 100%; color: #8a6d3b; background: #fdf6e8; border: 1px solid #f2e0bd; padding: 6px 10px; font-size: 12px; line-height: 1.6; }
 .claims-heading h2 { margin: 0; color: #26332f; font-size: 18px; font-weight: 650; }
 
 .answer-review { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }

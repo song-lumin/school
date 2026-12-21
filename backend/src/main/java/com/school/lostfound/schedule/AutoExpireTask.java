@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.school.lostfound.entity.FoundItem;
 import com.school.lostfound.enums.ItemStatus;
 import com.school.lostfound.mapper.FoundItemMapper;
+import com.school.lostfound.service.ClaimService;
+import com.school.lostfound.service.LostLifecycleService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -14,61 +16,66 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 自动转超期定时任务 —— 把公开超过保存期限的招领物品批量转入"超期待线下处置"状态。
- * <p>
- * 业务背景：物品长期无人认领会持续占用系统资源（列表展示、存储空间），
- * 也有管理规范要求（遗留物品保存一定期限后须转交线下统一处置）。
- * 本系统规定：普通物品公开满 365 天（一年）、易腐物品公开满 7 天后，
- * 状态由"公开待认领"自动变更为"超期"（状态 5）。超期物品不再出现在
- * 前台可认领列表中，由管理员按线下流程（注销/上交/统一处理）收尾。
- * <p>
- * 与 ExpireWarningTask 的关系：预警（90 天/7 天）在前提醒管理员，本任务在后
- * 真正改变状态，二者构成"先预警、后到期"的完整生命周期管理。
- * <p>
- * 执行时间：每天凌晨 3:30（排在 3:00 的预警任务之后，避免同一凌晨窗口资源竞争）。
+ * 自动转超期：公开待认领物品，普通365天、易腐7天 → 状态5（超期待线下处置）
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class AutoExpireTask {
 
-    /** 易腐物品保存期限：公开满 7 天即超期 */
     private static final int PERISHABLE_EXPIRE_DAYS = 7;
-    /** 普通物品保存期限：公开满 365 天即超期 */
     private static final int NORMAL_EXPIRE_DAYS = 365;
 
-    /** 招领物品 Mapper，用于查询待超期物品与更新状态 */
     private final FoundItemMapper foundItemMapper;
+    private final LostLifecycleService lostLifecycleService;
+    private final ClaimService claimService;
+
+    /** 兜底对账：物品下架/归档后，挂在它上面的认领单调成「已拒绝」，别让人一直等 */
+    @Scheduled(cron = "0 35 3 * * ?")
+    @Transactional
+    public void autoReconcileClaimApplies() {
+        int closed = claimService.reconcileClosedItemApplies();
+        if (closed > 0) {
+            log.info("兜底终止认领单 {} 笔（物品已下架/状态变化）", closed);
+        }
+    }
+
+    /** 待取件超期释放：通过后 30 天没人来拿，物品重新公开，别让一条申请把物品锁死 */
+    @Scheduled(cron = "0 50 3 * * ?")
+    @Transactional
+    public void autoReleaseStalePickups() {
+        int released = claimService.releaseStalePickups(30);
+        if (released > 0) {
+            log.info("超期未取件自动释放 {} 笔", released);
+        }
+    }
+
+    /** 丢失件收尾巡检：满 3 天催站点、满 30 天无未结工单自动归档、取走后 7 天归档 */
+    @Scheduled(cron = "0 40 3 * * ?")
+    @Transactional
+    public void autoSweepLost() {
+        log.info("丢失件生命周期巡检：{}", lostLifecycleService.sweep());
+    }
 
     /**
-     * 扫描所有"公开待认领"物品，把超过保存期限的批量置为超期状态。
-     * <p>
-     * 筛选条件：只要当前状态 = 公开（PUBLIC）就参与判定，是否到期由时间比较决定。
-     * 判断规则：publishedAt + 保存天数（易腐 7 / 普通 365）早于当前时间 → 超期。
-     * <p>
-     * 事务说明：方法整体在一个事务内执行，批量状态变更原子生效。
-     * 注意：这里的查询不带"是否已处理"标记，理论上某物品一旦进入 PUBLIC
-     * 且到期就会被再次扫描到——但由于本任务会把状态改走（PUBLIC→EXPIRED），
-     * 已处理的物品下次查询时状态已不再是 PUBLIC，天然不会被重复处理。
+     * 超期流转：只动公开池（1）。认领中（2）的物品不碰 —— 上面可能挂着还没审完的认领单，
+     * 把它转成超期会把那张单子从中间打断（悬挂的申请由 03:35 的对账和 30 天未取件释放兜住）。
      */
-    @Scheduled(cron = "0 30 3 * * ?") // 每天 03:30 执行一次
+    @Scheduled(cron = "0 30 3 * * ?")
     @Transactional
     public void autoExpire() {
         LocalDateTime now = LocalDateTime.now();
 
-        // 拉取所有仍处于"公开待认领"状态的物品；已认领/已作废/已超期的不参与判定
         List<FoundItem> items = foundItemMapper.selectList(
                 new LambdaQueryWrapper<FoundItem>()
                         .eq(FoundItem::getItemStatus, ItemStatus.PUBLIC.getCode()));
 
         int count = 0;
         for (FoundItem item : items) {
-            // 按易腐标记选择保存期限：易腐 7 天，普通 365 天
             int expireDays = item.getPerishable() == 1
                     ? PERISHABLE_EXPIRE_DAYS : NORMAL_EXPIRE_DAYS;
-            // 以发布时间为基准加保存天数，若该时间点已早于当前时刻则确认到期
             if (item.getPublishedAt().plusDays(expireDays).isBefore(now)) {
-                item.setItemStatus(ItemStatus.EXPIRED.getCode()); // 状态改为"超期待线下处置"
+                item.setItemStatus(ItemStatus.EXPIRED.getCode());
                 foundItemMapper.updateById(item);
                 count++;
             }

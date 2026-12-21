@@ -12,3 +12,24 @@ target/
 *.iml
 .superpowers/
 .worktrees/
+
+# 本地中间产物与大数据备份（不入库）
+.docx_work/
+.report_extract.md
+demo-data/uploads-old/
+demo-data/images/
+demo-data/*.jpg
+demo-data/*.jpeg
+demo-data/*.png
+demo-data/*.json
+demo-data/backup-*.sql
+scripts/*.log
+
+# 演示数据构建过程中的临时脚本与调试产物（保留 e2e-*.py / reset-demo.* / shots/）
+demo-data/tmp-*
+demo-data/q_*.sql
+demo-data/dbg-*.ps1
+demo-data/pull.err
+demo-data/cleanup_*.sql
+demo-data/fix_*.sql
+frontend/src/views/*.bak*

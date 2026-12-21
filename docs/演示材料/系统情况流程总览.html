@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>拾回 · 各种情况怎么办（全流程总览）</title>
+<style>
+  :root{
+    --ink:#1b1b22; --sub:#6b6b76; --line:#d9d9de; --line2:#ececef;
+    --bg:#f4f4f2; --card:#fff; --purple:#4b3a93; --purple-soft:#efecf8;
+    --warn:#a8382c; --warn-soft:#fbecea; --ok:#2c6444; --ok-soft:#e9f2ec;
+    --slot:#f0eef7;
+  }
+  *{box-sizing:border-box;border-radius:0 !important;}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+    font-size:14px; line-height:1.6; -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:28px 24px 64px;}
+
+  header.top{border-bottom:2px solid var(--ink);padding-bottom:14px;margin-bottom:22px;display:flex;justify-content:space-between;align-items:flex-end;gap:20px;flex-wrap:wrap}
+  header.top h1{margin:0;font-size:26px;letter-spacing:.5px}
+  header.top .lead{margin:6px 0 0;color:var(--sub);font-size:13px;max-width:720px}
+  .stamp{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--sub);text-align:right;line-height:1.5}
+
+  nav.jump{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 22px}
+  nav.jump a{
+    display:inline-block;padding:5px 10px;border:1px solid var(--line);background:#fff;
+    color:var(--ink);text-decoration:none;font-size:12.5px;
+  }
+  nav.jump a:hover{background:var(--purple-soft);border-color:var(--purple)}
+
+  /* 状态机 */
+  .states{display:grid;grid-template-columns:repeat(9,1fr);border:1px solid var(--line);background:#fff;margin-bottom:26px}
+  .state{padding:10px 12px;border-right:1px solid var(--line2);min-width:0}
+  .state:nth-child(9){border-right:0}
+  @media (max-width:820px){.states{grid-template-columns:repeat(3,1fr)}.state:nth-child(3n){border-right:0}}
+  .state b{display:block;font-family:ui-monospace,Consolas,monospace;font-size:17px}
+  .state span{font-size:12px;color:var(--sub)}
+  .state.s1 b,.state.s2 b{color:var(--ok)}
+  .state.s7 b,.state.s8 b{color:var(--warn)}
+  .state.s0 b{color:#8a8a94}
+  .state.s5 b{color:#a06a12}
+
+  /* 章节 */
+  section{margin:0 0 26px;background:var(--card);border:1px solid var(--line)}
+  section > h2{
+    margin:0;padding:11px 14px;font-size:15.5px;border-bottom:1px solid var(--line);
+    background:var(--ink);color:#fff;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;
+  }
+  section > h2 .no{font-family:ui-monospace,Consolas,monospace;font-size:12px;opacity:.7}
+  section > h2 .who{font-size:12px;font-weight:400;opacity:.75;margin-left:auto}
+  .body{padding:14px}
+
+  .flow{display:flex;flex-wrap:wrap;align-items:stretch;gap:0;margin:0 0 12px}
+  .node{
+    flex:0 1 auto;min-width:112px;padding:8px 11px;border:1px solid var(--line);background:#fff;
+    display:flex;flex-direction:column;gap:2px;
+  }
+  .node b{font-size:13px;font-weight:600}
+  .node span{font-size:11.5px;color:var(--sub)}
+  .node.act{background:var(--purple-soft);border-color:var(--purple)}
+  .node.bad{background:var(--warn-soft);border-color:#d9a49c}
+  .node.good{background:var(--ok-soft);border-color:#a8c6b4}
+  .arw{display:flex;align-items:center;padding:0 7px;color:#b6b6be;font-size:15px}
+
+  table{width:100%;border-collapse:collapse;font-size:12.8px;margin-top:4px}
+  th,td{border:1px solid var(--line2);padding:7px 9px;text-align:left;vertical-align:top}
+  th{background:#fafaf8;font-weight:600;font-size:12px;color:var(--sub)}
+  td b{font-weight:600}
+  .lim{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;background:var(--slot);color:var(--purple);padding:1px 5px;white-space:nowrap;display:inline-block}
+  .risk{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;background:var(--warn-soft);color:var(--warn);padding:1px 5px;white-space:nowrap;display:inline-block}
+  .ok{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;background:var(--ok-soft);color:var(--ok);padding:1px 5px;white-space:nowrap;display:inline-block}
+  .note{margin:10px 0 0;padding:9px 11px;background:#fafaf8;border-left:3px solid var(--ink);font-size:12.6px;color:#3d3d47}
+  .note b{font-weight:600}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media (max-width:820px){.grid2{grid-template-columns:1fr}}
+  footer{margin-top:30px;border-top:1px solid var(--line);padding-top:12px;font-size:12px;color:var(--sub)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div>
+      <h1>各种情况怎么办</h1>
+      <p class="lead">一件失物从被拾到、到最终归宿，会经过 9 个状态、11 类分支。每一类写清四件事：<b>谁触发、系统做什么、卡多久、谁闭合</b>。数字全部来自数据库常量，不是估算。</p>
+    </div>
+    <div class="stamp">
+      口径版本 · 2026-12<br>
+      item_status 0–8<br>
+      claim_apply 0–4
+    </div>
+  </header>
+
+  <nav class="jump">
+    <a href="#s0">状态机</a>
+    <a href="#s1">① 拾获→入库</a>
+    <a href="#s2">② 认领成功</a>
+    <a href="#s3">③ 认领失败四种</a>
+    <a href="#s4">④ 丢失与档案</a>
+    <a href="#s5">⑤ 待归还兜底</a>
+    <a href="#s6">⑥ 到期与作废</a>
+    <a href="#s7">⑦ 纠纷工单</a>
+    <a href="#s8">⑧ 举报与下架申诉</a>
+    <a href="#s9">⑨ 监控调取</a>
+    <a href="#s10">⑩ 以图找物</a>
+    <a href="#s11">⑪ 管理员十张待办</a>
+  </nav>
+
+  <div class="states" id="s0">
+    <div class="state s0"><b>0</b><span>作废</span></div>
+    <div class="state s1"><b>1</b><span>公开在架</span></div>
+    <div class="state s2"><b>2</b><span>认领中</span></div>
+    <div class="state s3"><b>3</b><span>已领取</span></div>
+    <div class="state s4"><b>4</b><span>归档</span></div>
+    <div class="state s5"><b>5</b><span>超期</span></div>
+    <div class="state s6"><b>6</b><span>待入库</span></div>
+    <div class="state s7"><b>7</b><span>待归还</span></div>
+    <div class="state s8"><b>8</b><span>丢失</span></div>
+  </div>
+
+  <section id="s1">
+    <h2><span class="no">01</span>拾获之后：从发布到入库<span class="who">拾获人 → 点位</span></h2>
+    <div class="body">
+      <div class="flow">
+        <div class="node act"><b>拾获人发布</b><span>拍照 + 标题 + 地点</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>状态 1 公开</b><span>物品直接可被认领</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>送到点位</b><span>已送到待入库</span></div>
+        <div class="arw">›</div>
+        <div class="node good"><b>点位核对入库</b><span>写柜号，拾获 +1 分</span></div>
+        <div class="arw">›</div>
+        <div class="node good"><b>在架可认领</b><span>进入认领流程</span></div>
+      </div>
+      <table>
+        <tr><th style="width:150px">情况</th><th style="width:290px">系统怎么处理</th><th style="width:120px">时限</th><th>谁收尾</th></tr>
+        <tr>
+          <td><b>一直没送到点位</b></td>
+          <td>每天 <span class="lim">02:30</span> 扫，直接作废（0）并通知发布人；<b>发布须上传图才有拾获分</b></td>
+          <td><span class="risk">7 天</span> 未入库作废</td>
+          <td>系统自动；发布人想留就重新发</td>
+        </tr>
+        <tr>
+          <td><b>送到但点位没核对</b></td>
+          <td>卡片挂在点位「待入站」：满 <span class="risk">3 天</span> 转红标催点位；管理员侧多一张待办卡「送到点位待核对入库」（点卡直达点位工作台代点，或电话催）；满 <span class="risk">30 天</span> 仍未核对 → 自动作废</td>
+          <td>已送到按 <span class="risk">30 天</span> 作废；只有「根本没送到」才是 7 天</td>
+          <td>点位负责人</td>
+        </tr>
+        <tr>
+          <td><b>发布就造假（假图 / 假物品）</b></td>
+          <td>举报成立后作废，扣 <span class="risk">−2</span> 分；发布额度每周 3 件、草稿同时 5 件</td>
+          <td>举报 <span class="lim">24h</span> 内催管理员</td>
+          <td>管理员</td>
+        </tr>
+      </table>
+      <p class="note"><b>口径：</b>物品必须送到点位才算真正入库，线上只是「已公开」。这样失主取件时一定有实物、有柜号、有经手人。</p>
+    </div>
+  </section>
+
+  <section id="s2">
+    <h2><span class="no">02</span>认领成功：答题 → 点位审 → 取件<span class="who">学生 → 点位</span></h2>
+    <div class="body">
+      <div class="flow">
+        <div class="node act"><b>学生答题申请</b><span>申请状态 0 待审</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>点位审核</b><span>24h 内出结论</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>通过待取件</b><span>状态 4</span></div>
+        <div class="arw">›</div>
+        <div class="node good"><b>到站核身份取件</b><span>已领取（3）拾获 +3 / 认领 +1</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>归档</b><span>留档可查</span></div>
+      </div>
+      <table>
+        <tr><th style="width:180px">节点</th><th style="width:200px">谁做</th><th>规则</th></tr>
+        <tr><td>答题门槛</td><td>点位出防伪题 + 参考答案</td><td>答案不对不是「错」，是进置信度通道：规则分 + AI 建议分，点位看分数自己决定，<b>AI 只给建议</b></td></tr>
+        <tr><td>审核超时</td><td>系统催 → 再催 → 报管理员</td><td>满 <span class="lim">24h</span> 自动催点位；第 2 次起直接报系统管理员；<b>单笔最多催 3 次</b>，之后不再骚扰</td></tr>
+        <tr><td>取件积分</td><td>点位点「已领取」时结算</td><td>拾获人 <span class="ok">+3</span>（PICKUP_ISSUE）、认领人 <span class="ok">+1</span>；同一单不重复发</td></tr>
+        <tr><td>管理员能不能代审</td><td>不能</td><td>审核权只在点位。管理员最多催、电话核实后代填核验结果，<b>没有代审入口</b>（有意为之：事实归点位）</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <section id="s3">
+    <h2><span class="no">03</span>认领失败：四种情况分开走<span class="who">学生 / 点位 / 系统</span></h2>
+    <div class="body">
+      <div class="grid2">
+        <div>
+          <table>
+            <tr><th style="width:130px">情况</th><th>系统动作</th><th style="width:104px">后果</th></tr>
+            <tr>
+              <td><b>答错 / 点位驳回</b></td>
+              <td>申请置驳回（2），同一物品累计计数 +1，改题不清零</td>
+              <td>累计 <span class="risk">3 次</span> → 该物品 <span class="risk">24h</span> 内不能再申请；到期自动解除</td>
+            </tr>
+            <tr>
+              <td><b>领了又取消</b></td>
+              <td>取消次数 +1，不影响信用分</td>
+              <td>满 <span class="risk">2 次</span> → 锁 <span class="risk">24h</span>（防止占着名额不去取）</td>
+            </tr>
+            <tr>
+              <td><b>冒领（答对但不是他的）</b></td>
+              <td>物品转「待归还」（7），扣 <span class="risk">−5</span> 分，计 1 次误领</td>
+              <td>累计 <span class="risk">3 次</span> 误领 → <span class="risk">24h</span> 内禁止任何新认领；同物品冒领申诉只允许一张待处理</td>
+            </tr>
+            <tr>
+              <td><b>物品不符 / 损坏 / 找不到</b></td>
+              <td>走纠纷工单，不进认领状态机</td>
+              <td>见 ⑦ 工单流程</td>
+            </tr>
+          </table>
+          <p class="note"><b>信用底线：</b>积分到 <span class="risk">−5</span> 直接拉黑，不能再发物品、不能再认领。分数只影响「能不能用系统」，不影响学校处分。</p>
+        </div>
+        <div>
+          <div class="flow" style="flex-direction:column">
+            <div class="node bad"><b>冒领成立</b><span>物品 → 待归还（7）；误领人 −5</span></div>
+            <div class="node"><b>点位保管</b><span>等误领人送回；满 14 天催一次</span></div>
+            <div class="node"><b>送回 → 归还入库</b><span>重新在架，失主可再认领</span></div>
+            <div class="node bad"><b>30 天没送回</b><span>自动作废 + 通知三方，不扣分</span></div>
+          </div>
+          <p class="note">这是本轮补的兜底：原来「待归还」没有任何时限，误领人不送回、站点忘了点，这件就永久卡住，真失主永远等不到。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="s4">
+    <h2><span class="no">04</span>判定丢失：一件丢件一份档案<span class="who">点位 / 工单 → 管理员收尾</span></h2>
+    <div class="body">
+      <div class="flow">
+        <div class="node act"><b>判丢触发</b><span>工单定责 / 现场 / 巡检 / 补档</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>建档案</b><span>何时丢·失主·电话·通知次数</span></div>
+        <div class="arw">›</div>
+        <div class="node bad"><b>物品转丢失（8）</b><span>线上不再公开</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>通知失主</b><span>有账号发站内信 / 只有电话就打电话</span></div>
+        <div class="arw">›</div>
+        <div class="node good"><b>找回或结案</b><span>取走登记 / 归档 / 作废</span></div>
+      </div>
+      <table>
+        <tr><th style="width:130px">档案字段</th><th style="width:250px">记什么</th><th>为什么必须有</th></tr>
+        <tr><td>什么时候丢</td><td>时间 + 来源（DISPUTE / POINT / AUTO / BACKFILL）</td><td>答辩被问「凭什么说是这天丢的」，答得出来源</td></tr>
+        <tr><td>失主是谁</td><td>姓名 + 关联账号（可空）</td><td>系统自动推断：优先被「物品丢失」终止的那条申请的认领人</td></tr>
+        <tr><td>怎么联系</td><td>一个电话 + <b>渠道自动推导</b></td><td>有账号 → 站内信；只有电话 → 打电话；都没有 → 待补录。不让现场人员勾渠道</td></tr>
+        <tr><td>通知了几次</td><td>次数 + 首次 / 最后时间</td><td>「我通知过了」有据可查</td></tr>
+        <tr><td>站点有没有责任</td><td>保管督办单（待处置 / 已处置）</td><td>只记站点考核，<b>不扣学生分</b>；管理员在「保管督办」页汇总处置</td></tr>
+      </table>
+      <table style="margin-top:12px">
+        <tr><th style="width:150px">情况</th><th style="width:150px">系统动作</th><th style="width:130px">时限</th><th>出口</th></tr>
+        <tr><td>判丢后一直没人管</td><td>催点位</td><td><span class="lim">3 天</span> 催一次</td><td>点位于「丢失物品」处理</td></tr>
+        <tr><td>一直没结论</td><td>自动归档</td><td><span class="lim">30 天</span> 且无未结工单</td><td>关档，类型 ARCHIVED</td></tr>
+        <tr><td>找回了</td><td>点位点「已找回」；<b>不重新公开</b></td><td>找回后 <span class="lim">30 天</span> 归档</td><td>线下自提（避免第二名认领人白跑）</td></tr>
+        <tr><td>失主来取走</td><td>档案里登记取走人 → <b>+1 归登记人</b></td><td>取走后 <span class="lim">7 天</span> 归档</td><td>TAKEN；取名册里有名字，不会错发也不会漏发</td></tr>
+      </table>
+      <p class="note"><b>已知薄弱点（有意保留）：</b>找回不重新公开，所以如果来取的人不是原来那位认领人，系统里没有「新申请人」——取走登记时那 +1 记在新登记人头上，不是凭空消失。</p>
+    </div>
+  </section>
+
+  <section id="s5">
+    <h2><span class="no">05</span>待归还：14 天催、30 天作废<span class="who">系统兜底 → 点位</span></h2>
+    <div class="body">
+      <div class="flow">
+        <div class="node act"><b>转入待归还（7）</b><span>记 returning_at</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>点位手点「归还入库」</b><span>随时可闭合</span></div>
+        <div class="arw">›</div>
+        <div class="node good"><b>回到在架</b><span>失主可再认领</span></div>
+      </div>
+      <table>
+        <tr><th style="width:150px">情况</th><th style="width:190px">系统动作</th><th>结果</th></tr>
+        <tr><td>点位一直没点</td><td><span class="lim">14 天</span> 自动给点位负责人发一次催办（去重，只发一次）</td><td>站点没配负责人则直接报系统管理员</td></tr>
+        <tr><td>催了还是没点</td><td><span class="risk">30 天</span> 自动转「作废」并写明原因</td><td>通知发布人 / 误领人 / 点位三方；<b>一分不扣</b></td></tr>
+        <tr><td>想立刻清掉</td><td>管理员可手动触发巡检 <span class="lim">POST /admin/returning/sweep</span></td><td>演示与答辩时不用等定时任务</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <section id="s6">
+    <h2><span class="no">06</span>到期与作废：365 天 / 易腐 7 天<span class="who">系统</span></h2>
+    <div class="body">
+      <div class="flow">
+        <div class="node act"><b>入库起算</b><span>普通 365 天 · 易腐 7 天</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>到期预警</b><span>每天 03:00 出清单</span></div>
+        <div class="arw">›</div>
+        <div class="node bad"><b>超期（5）</b><span>不再公开</span></div>
+        <div class="arw">›</div>
+        <div class="node bad"><b>作废（0）</b><span>留档，不删数据</span></div>
+      </div>
+      <p class="note"><b>本轮新增入口：</b>以前到期预警只有定时任务自己在用，人看不见。现在管理员在「物品与站点 → 到期预警」能看到快过期的清单，点标题进详情改状态（归档 / 续期），不用等被清。</p>
+    </div>
+  </section>
+
+  <section id="s7">
+    <h2><span class="no">07</span>纠纷工单：三类申诉，一条流水<span class="who">学生 → 点位核验 → 管理员积分</span></h2>
+    <div class="body">
+      <div class="flow">
+        <div class="node act"><b>学生发起</b><span>不符 / 损坏 / 找不到 / 冒领</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>待处理（0）</b><span>同物品同类型只允许一张</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>站点核验</b><span>每小时催，上限 3 次</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>处理中（3）</b><span>点位回填结论</span></div>
+        <div class="arw">›</div>
+        <div class="node act"><b>待积分处置（4）</b><span>结论归点位，分归系统</span></div>
+        <div class="arw">›</div>
+        <div class="node good"><b>管理员执行</b><span>执行 / 逐条调整 / 打回重判</span></div>
+      </div>
+      <table>
+        <tr><th style="width:120px">出口</th><th style="width:110px">状态</th><th>发生什么</th></tr>
+        <tr><td>通过</td><td>1</td><td>按结论调整积分；若定责为「保管不当」，同时生成站点督办单</td></tr>
+        <tr><td>驳回</td><td>2</td><td>不改分，写明依据；学生可在详情看到结论与理由</td></tr>
+        <tr><td>打回重判</td><td>3</td><td>管理员认为事实不清，退回点位重新核验，工单不回零点重新计时</td></tr>
+      </table>
+      <p class="note"><b>一句话分工：</b>事实（东西在不在、是谁拿的）永远归点位；分（谁加分、扣多少）永远归系统。<b>同一个动作不设两个有权人。</b></p>
+    </div>
+  </section>
+
+  <section id="s8">
+    <h2><span class="no">08</span>举报 / 下架 / 申诉复核<span class="who">学生 → 管理员 → 被下架人</span></h2>
+    <div class="body">
+      <div class="flow">
+        <div class="node act"><b>学生举报</b><span>每日上限 5 条</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>管理员审查</b><span>24h 内催，上限 3 次</span></div>
+        <div class="arw">›</div>
+        <div class="node bad"><b>成立：下架 + 扣分</b><span>假发布 −2，可连坐封禁</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>被下架人申诉</b><span>我的下架记录 · 写理由</span></div>
+        <div class="arw">›</div>
+        <div class="node good"><b>管理员复核</b><span>恢复 / 驳回，都在「下架申诉」页</span></div>
+      </div>
+      <table>
+        <tr><th style="width:130px">情况</th><th style="width:170px">系统</th><th>结果</th></tr>
+        <tr><td>举报不成立</td><td>驳回并留依据</td><td>物品不动，举报人次数照记（每日 5 条上限防刷）</td></tr>
+        <tr><td>举报成立</td><td>作废物品 + 扣分 + 可同时封禁发布者</td><td>管理员选「同时禁用发布者」才封号，不默认连坐</td></tr>
+        <tr><td>申诉通过</td><td>撤销下架、恢复原状态</td><td><b>已扣的积分不自动退</b>（要退得手动在积分管理调）</td></tr>
+        <tr><td>申诉被驳回</td><td>维持下架</td><td>申诉人在「我的下架记录」看到结论</td></tr>
+      </table>
+      <p class="note"><b>本轮补的入口：</b>「下架申诉」以前有后端接口、没有前端页面，库里那条待复核的启事谁也点不到。现在在「今天要处理 → 下架申诉」里直接恢复 / 驳回。</p>
+    </div>
+  </section>
+
+  <section id="s9">
+    <h2><span class="no">09</span>监控调取：只做审计留痕<span class="who">点位 / 管理员提 → 管理员批</span></h2>
+    <div class="body">
+      <div class="flow">
+        <div class="node act"><b>提出调取申请</b><span>写理由 + 时间段</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>待审批</b><span>24h 标红</span></div>
+        <div class="arw">›</div>
+        <div class="node good"><b>批准 / 驳回</b><span>都要写依据</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>留痕</b><span>不影响学生积分</span></div>
+      </div>
+      <p class="note">监控不属于系统数据，这条流程只解决「谁在什么时候因为什么理由看过监控」，<b>审批本身不产生任何业务状态变化</b>。</p>
+    </div>
+  </section>
+
+  <section id="s10">
+    <h2><span class="no">10</span>以图找物：三种结果，宁缺勿滥<span class="who">失主自助</span></h2>
+    <div class="body">
+      <div class="flow">
+        <div class="node act"><b>上传照片</b><span>≤10MB，JPG/PNG/GIF</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>算 64 位指纹</b><span>9×8 网格亮度比较</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>结构校验</b><span>1 的个数 8–56 才算有效图</span></div>
+        <div class="arw">›</div>
+        <div class="node"><b>比距离</b><span>≤18 位才算候选</span></div>
+        <div class="arw">›</div>
+        <div class="node good"><b>出结果</b><span>距离 N 位 · 相似 NN%</span></div>
+      </div>
+      <table>
+        <tr><th style="width:150px">情况</th><th style="width:190px">判定</th><th>给用户什么</th></tr>
+        <tr><td>同一张或近似照片</td><td>距离 0–8 位</td><td>直接给出该物品，通常只有 1–2 条</td></tr>
+        <tr><td>同款不同物</td><td>距离 9–18 位</td><td>按距离排序给出，标注「距离 N 位」让用户自己判断</td></tr>
+        <tr><td>纯白图 / 浅底截图 / 纯色</td><td>指纹几乎全 0，<b>结构校验直接拒</b></td><td>不返回任何结果，提示换一张主体清楚的照片（改造前会给 10 条、最高 83%）</td></tr>
+        <tr><td>普遍相似、没有真正接近的</td><td>第一名 ≥12 位且与第二名差 ≤4 位</td><td>判「没找到」，不硬凑 10 条</td></tr>
+      </table>
+      <p class="note"><b>取舍：</b>这是「结构像不像」，不是「是不是同一件东西」。换角度、换背景拍摄可能被判没找到——宁可说没找到，也不让人拿着假结果白跑一趟站点。</p>
+    </div>
+  </section>
+
+  <section id="s11">
+    <h2><span class="no">11</span>管理员十张待办：一张卡一件事<span class="who">系统管理员</span></h2>
+    <div class="body">
+      <table>
+        <tr><th style="width:34px">#</th><th style="width:170px">待办</th><th style="width:150px">谁产生</th><th style="width:150px">时限</th><th>谁闭合</th></tr>
+        <tr><td>1</td><td>认领申请待点位审核</td><td>学生提交认领</td><td><span class="lim">24h</span> 催，第 2 次起报管理员，上限 3 次</td><td>点位（管理员无代审权）</td></tr>
+        <tr><td>2</td><td>工单待我处置积分</td><td>点位已出结论</td><td>无硬时限，超 <span class="lim">24h</span> 标红</td><td>管理员</td></tr>
+        <tr><td>3</td><td>工单等站点回填核验</td><td>学生发起申诉</td><td><span class="lim">24h</span> 每小时催，上限 3 次</td><td>点位（管理员可电话核实代填）</td></tr>
+        <tr><td>4</td><td>举报待审查</td><td>学生举报</td><td><span class="lim">24h</span> 提醒，上限 3 次</td><td>管理员</td></tr>
+        <tr><td>5</td><td>丢失件待收尾</td><td>判丢</td><td><span class="lim">3 天</span> 催点位 / <span class="risk">30 天</span> 自动归档</td><td>找回归点位，结案归管理员</td></tr>
+        <tr><td>6</td><td>误领件等收回</td><td>误领 / 冒领成立</td><td><span class="lim">14 天</span> 催 / <span class="risk">30 天</span> 作废</td><td>点位，到期系统兜底</td></tr>
+        <tr><td>7</td><td>站点保管督办</td><td>管理员在丢失清单点「保管不当」</td><td>无硬时限，超 <span class="lim">24h</span> 标红</td><td>管理员（标记已处置 + 留痕）</td></tr>
+        <tr><td>8</td><td>监控调取待审批</td><td>点位 / 管理员申请</td><td><span class="lim">24h</span> 标红</td><td>管理员</td></tr>
+        <tr><td>9</td><td>风控预警待核实</td><td>串通 / 认领率异常 / 重复图 / 高频误领</td><td>无时限，出现即提醒；<b>0 条时不出卡</b></td><td>管理员（去用户管理改分或封号）</td></tr>
+        <tr><td>10</td><td>送到点位待核对入库</td><td>拾获者已送到、点位没点「入库核验」</td><td>点位侧满 <span class="risk">3 天</span> 标红；<span class="risk">30 天</span> 自动作废</td><td>点位（管理员点卡跳点位工作台代点或电话催，不代核）</td></tr>
+      </table>
+      <p class="note"><b>页签分三组（本轮改版）：</b>今天要处理（待办 · 申诉工单 · 举报审查 · 监控调取 · 下架申诉）／物品与站点（丢失管理 · 站点管理 · 到期预警 · 保管督办 · 归档）／台账与统计（风控预警 · 积分管理 · 用户管理 · 数据统计）。日常只待在第一组。</p>
+    </div>
+  </section>
+
+  <footer>
+    拾回 · 校园失物招领与诚信积分系统 ｜ 本页为口径说明，不替代代码；数字与状态码以数据库常量与 Service 实现为准。
+  </footer>
+</div>
+</body>
+</html>

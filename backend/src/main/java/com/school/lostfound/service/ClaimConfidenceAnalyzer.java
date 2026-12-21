@@ -7,145 +7,191 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * 认领置信度评分器 —— 判断"认领人的回答有多可信"的纯算法工具类。
- * <p>
- * 业务背景：为防止冒领，拾获人发布物品时可设置一道"验证问题"
- * （如"这个水杯是什么颜色的？"），并填写参考答案。认领人答题后，
- * 系统需要一个量化手段来评估答案可信度，辅助发布人决策：
- * 置信度高可以放心通过，置信度低（&lt;40 分）时系统提示"建议人工核验"。
- * <p>
- * 评分模型（满分 100）：
- * 1. 相似度分（最高 60）：答案与"物品标题+描述"以及"参考答案"的
- *    文本重合度 + 答案长度分；
- * 2. 信用分（最高 25）：按当前信用分线性折算（×0.25）；
- * 3. 历史记录（-10 ~ 15）：历史成功认领加正分，被驳回次数扣分。
- * <p>
- * 实现要点：类声明为 final、构造器私有（private 构造防止实例化）、
- * 全部方法 static —— 典型的无状态工具类写法，无任何成员变量，
- * 因此天然线程安全，可被任意并发调用。
- * <p>
- * 算法说明：文本相似度采用 bigram（二元组）重合率——把文本切成相邻两字
- * 的集合，计算答案中有多少个二元组出现在物品描述里。相比逐字比较，
- * bigram 对语序变化更鲁棒，相比分词方案又无需中文分词器依赖，
- * 是中文短文本相似度的轻量实用方案。注意参考答案只加分不判题：
- * 即使与参考答案高度吻合，其他维度过低仍可能是低置信度，
- * 避免参考答案泄露后被"一字不差"抄写绕过。
+ * 认领置信度（规则档）：0-100 分。
+ *
+ * <p>口径（100 = 参考答案 50 + 描述关联 20 + 信用 15 + 历史 15）：
+ * <ul>
+ *   <li>参考答案是最强信号：命中给满分档，明确冲突直接压到 35 分以下并标低置信；</li>
+ *   <li>描述关联只做辅助，且「几乎把题面抄一遍」的答案打折，避免抄描述比答对得分高；</li>
+ *   <li>信用分只做上下压制，不再无条件白送 25 分，新注册用户不吃亏；</li>
+ *   <li>短答案（「王」「浅灰」「3821」）走字符级比对，不依赖二元组，否则长度 1 的答案永远 0 分。</li>
+ * </ul>
+ * 这是一个纯规则算法，作为 AI 判读不可用时的兜底，也被 AI 结果做上限约束。
  */
 public final class ClaimConfidenceAnalyzer {
 
-    /** 私有构造器：禁止实例化，本类只提供静态方法 */
+    /** 权重：参考答案 / 描述关联 / 信用 / 历史 */
+    private static final double W_REF = 0.50;
+    private static final double W_DESC = 0.20;
+    private static final double W_CREDIT = 0.15;
+    private static final double W_HISTORY = 0.15;
+
+    private static final String[] GENERIC_ANSWERS = {
+            "不知道", "忘了", "不记得", "不清楚", "没注意", "不知道啊", "猜的", "随便", "忘了啊", "记不清"
+    };
+
     private ClaimConfidenceAnalyzer() {
     }
 
-    /**
-     * 无参考答案时的简化评分入口（兼容旧签名）。
-     * 等价于参考答案传 null，只按物品描述计算相似度。
-     */
-    public static Analysis analyze(String answer, String itemText,
+    public static Analysis analyze(String answer, String itemTitle, String itemDesc, String referenceAnswer,
                                    int creditScore, int successCount, int rejectCount) {
-        return analyze(answer, itemText, null, creditScore, successCount, rejectCount);
-    }
-
-    /**
-     * 综合评分主入口。
-     *
-     * @param answer          失主（认领人）回答的验证问题答案
-     * @param itemText        物品标题+描述，作为相似度比对的基准文本
-     * @param referenceAnswer 发布人填写的参考答案（可空）；仅用于加相似度分，不直接判对错
-     * @param creditScore     认领人当前信用分（0-100）
-     * @param successCount    认领人历史成功认领次数
-     * @param rejectCount     本物品已被驳回的认领次数（次数多说明物品信息可能有误导）
-     * @return 评分结果：分数（0-100）、是否低置信度、可读的评分理由
-     */
-    public static Analysis analyze(String answer, String itemText, String referenceAnswer,
-                                   int creditScore, int successCount, int rejectCount) {
-        // 统一归一化后再比较，避免大小写/空白差异影响相似度
-        String normalizedAnswer = normalize(answer);
-        if (normalizedAnswer.isEmpty()) {
-            // 空答案无法评估：给 0 分并提示人工核验
-            return new Analysis(0, true, "回答为空，建议人工核验");
+        String ans = normalize(answer);
+        if (ans.isEmpty()) {
+            return new Analysis(0, true, "回答为空，建议人工核验", false, false, false);
         }
 
-        // ---------- 第 1 部分：相似度分（满分 60） ----------
-        // 把答案与物品描述分别切成 bigram 集合，统计答案的 bigram 在描述中的命中率
-        Set<String> answerBigrams = bigrams(normalizedAnswer);
-        Set<String> textBigrams = bigrams(normalize(itemText));
-        long overlaps = answerBigrams.stream().filter(textBigrams::contains).count();
-        // 重合率 = 命中的 bigram 数 / 答案 bigram 总数，衡量答案与物品描述的关联度
-        double relevance = answerBigrams.isEmpty() ? 0 : (double) overlaps / answerBigrams.size();
-        // 长度分：每 1 个字符得 2 分，封顶 20 —— 鼓励写出有信息量的答案，防敷衍
-        int lengthScore = Math.min(20, normalizedAnswer.length() * 2);
-        // 相似度总分 = 长度分（≤20）+ 关联度分（关联率×40，≤40），整体封顶 60
-        int similarityScore = Math.min(60, lengthScore + (int) Math.round(relevance * 40));
+        String ref = normalize(referenceAnswer);
+        String itemText = normalize((itemTitle == null ? "" : itemTitle) + " " + (itemDesc == null ? "" : itemDesc));
 
-        // 参考答案比对：只加分不判题（即使参考答案存在也不允许它单独决定结果）
-        boolean matchesReference = false;
-        if (StringUtils.hasText(referenceAnswer)) {
-            Set<String> refBigrams = bigrams(normalize(referenceAnswer));
-            long refOverlaps = answerBigrams.stream().filter(refBigrams::contains).count();
-            double refRelevance = answerBigrams.isEmpty() ? 0 : (double) refOverlaps / answerBigrams.size();
-            if (refRelevance >= 0.4) { // 与参考答案重合率达 40% 视为"高度吻合"
-                matchesReference = true;
-                similarityScore = Math.min(60, similarityScore + 15); // 加 15 分，仍以 60 为上限
+        // ── 1. 参考答案分（0 或 -1 表示无参考答案，权重让给其他项）
+        double refFraction = -1;
+        boolean conflict = false;
+        boolean refHit = false;
+        if (!ref.isEmpty()) {
+            refFraction = compareWithReference(ans, ref);
+            if (refFraction >= 0.8) {
+                refHit = true;
+            } else if (refFraction <= 0.0 && !isGeneric(ans)) {
+                // 一个有效信息都没命中：视为与参考答案冲突（差一个字的「浅灰/浅灰蓝」靠字符重叠会被算进部分命中，不会误判）
+                conflict = true;
             }
         }
 
-        // ---------- 第 2 部分：信用分加权（满分 25） ----------
-        // 先把信用分截断到 [0,100] 防脏数据，再乘 0.25 折算成 0~25 分
-        int creditComponent = (int) Math.round(Math.max(0, Math.min(100, creditScore)) * 0.25);
+        // ── 2. 描述关联（0-1），抄题面打折
+        double descFraction = descriptionOverlap(ans, itemText);
+        boolean copiedItemText = ans.length() >= 8 && descFraction >= 0.8;
+        if (copiedItemText) {
+            descFraction *= 0.5;
+        }
 
-        // ---------- 第 3 部分：历史记录（-10 ~ 15） ----------
-        int historyComponent = 0;
-        // 每次历史成功认领 +3 分，封顶 10：体现"老好人"的可信度
-        if (successCount > 0) historyComponent += Math.min(10, successCount * 3);
-        // 每次被驳回 -3 分，最多扣 10：驳回多说明该用户的认领行为可疑
-        historyComponent -= Math.min(10, rejectCount * 3);
-        // 最终截断到 [-10, 15]，保证单项不至于主导总分
-        historyComponent = Math.max(-10, Math.min(15, historyComponent));
+        // ── 3. 信用分（-1 至 1）：正向按 50 分封顶换算，负分才扣
+        double creditFraction;
+        if (creditScore >= 0) {
+            creditFraction = Math.min(1.0, creditScore / 50.0);
+        } else {
+            creditFraction = -Math.min(1.0, Math.abs(creditScore) / 10.0);
+        }
 
-        // 汇总三部分并截断到 [0,100] 得到最终分数
-        int score = Math.max(0, Math.min(100, similarityScore + creditComponent + historyComponent));
-        // 低于 40 分判定为低置信度：系统会提示发布人人工重点核验
-        boolean lowConfidence = score < 40;
+        // ── 4. 历史（-1 至 1）
+        double historyFraction = Math.min(1.0, successCount * 0.2) - Math.min(1.0, rejectCount * 0.25);
 
-        // 拼装人类可读的评分理由，展示给发布人辅助决策
-        StringBuilder reason = new StringBuilder();
-        reason.append("答案长度与描述关联度").append(similarityScore >= 40 ? "正常" : "较弱");
-        if (matchesReference) reason.append("；与发布人参考答案高度吻合");
-        if (creditComponent < 10) reason.append("；信用分较低");
-        if (successCount > 0) reason.append("；该用户有").append(successCount).append("次成功认领记录");
-        if (rejectCount > 0) reason.append("；本物品已被驳回").append(rejectCount).append("次");
-        if (lowConfidence) reason.append("，建议人工重点核验");
+        double score;
+        if (refFraction < 0) {
+            // 没有参考答案（历史遗留物品）：把 50 分权重按比例摊给描述、信用、历史
+            double rest = W_DESC + W_CREDIT + W_HISTORY;
+            score = 100 * (W_DESC / rest * descFraction + W_CREDIT / rest * creditFraction
+                    + W_HISTORY / rest * historyFraction);
+        } else {
+            score = 100 * (W_REF * refFraction + W_DESC * descFraction
+                    + W_CREDIT * creditFraction + W_HISTORY * historyFraction);
+        }
 
-        return new Analysis(score, lowConfidence, reason.toString());
+        if (conflict) {
+            score = Math.min(score, 35);
+        }
+        int finalScore = (int) Math.max(0, Math.min(100, Math.round(score)));
+        boolean low = finalScore < 40 || conflict;
+
+        return new Analysis(finalScore, low, buildReason(finalScore, refHit, conflict, copiedItemText,
+                refFraction, creditScore, successCount, rejectCount, ref.isEmpty()), refHit, conflict, copiedItemText);
     }
 
-    /**
-     * 文本归一化：转小写（Locale.ROOT 避免土耳其语等区域的大小写坑）、
-     * 去掉所有空白字符；空/空白串统一返回空串。
-     */
+    /** 兼容旧调用（无标题/描述分离、无参考答案） */
+    public static Analysis analyze(String answer, String itemText, int creditScore, int successCount, int rejectCount) {
+        return analyze(answer, itemText, "", null, creditScore, successCount, rejectCount);
+    }
+
+    /** 只看「答案是否指向参考答案」：短答案用包含判定，长答案用字符重叠 */
+    private static double compareWithReference(String ans, String ref) {
+        if (ans.equals(ref)) return 1.0;
+        // 双向包含：「王」⊂「姓王」、 「3821」⊂「尾号3821」
+        if (ans.contains(ref) || ref.contains(ans)) {
+            return Math.min(ans.length(), ref.length()) >= 2 ? 0.9 : 0.85;
+        }
+        Set<Character> ansChars = chars(ans);
+        Set<Character> refChars = chars(ref);
+        if (ansChars.isEmpty()) return 0;
+        long hit = ansChars.stream().filter(refChars::contains).count();
+        double ratio = (double) hit / ansChars.size();
+        if (ratio >= 0.75) return 0.8;
+        if (ratio >= 0.5) return 0.55;
+        if (ratio >= 0.25) return 0.25;
+        return 0.0;
+    }
+
+    /** 答案与物品描述的二元组覆盖率 */
+    private static double descriptionOverlap(String ans, String itemText) {
+        Set<String> ansBigrams = bigrams(ans);
+        if (ansBigrams.isEmpty()) {
+            // 单字答案没有二元组，退化为「这个字是否出现在描述里」
+            return itemText.contains(ans) ? 1.0 : 0.0;
+        }
+        Set<String> textBigrams = bigrams(itemText);
+        long overlap = ansBigrams.stream().filter(textBigrams::contains).count();
+        return (double) overlap / ansBigrams.size();
+    }
+
+    private static boolean isGeneric(String ans) {
+        for (String g : GENERIC_ANSWERS) {
+            if (ans.contains(g)) return true;
+        }
+        return false;
+    }
+
+    private static String buildReason(int score, boolean refHit, boolean conflict, boolean copied,
+                                      double refFraction, int credit, int success, int reject, boolean noRef) {
+        StringBuilder sb = new StringBuilder();
+        if (noRef) {
+            sb.append("该物品未登记参考答案，只能按描述与信用估分");
+        } else if (conflict) {
+            sb.append("回答未命中点位参考答案的关键信息，疑似不符");
+        } else if (refHit) {
+            sb.append("与点位参考答案一致");
+        } else if (refFraction >= 0.5) {
+            sb.append("与点位参考答案部分一致");
+        } else if (refFraction > 0) {
+            sb.append("仅个别字词与参考答案接近");
+        } else {
+            sb.append("与参考答案关联较弱");
+        }
+        if (copied) sb.append("；答案与物品描述高度重复，疑似复述题面");
+        if (credit < 0) sb.append("；诚信分为负");
+        else if (credit < 10) sb.append("；信用分偏低");
+        if (success > 0) sb.append("；该用户有").append(success).append("次成功认领记录");
+        if (reject > 0) sb.append("；本物品已被驳回").append(reject).append("次");
+        sb.append("；规则估分 ").append(score);
+        if (score < 40) sb.append("，建议人工重点核验");
+        return sb.toString();
+    }
+
     private static String normalize(String value) {
-        return StringUtils.hasText(value) ? value.toLowerCase(Locale.ROOT).replaceAll("\\s+", "") : "";
+        if (!StringUtils.hasText(value)) return "";
+        String s = value.toLowerCase(Locale.ROOT);
+        // 全角转半角 + 去空白 + 去常见标点，让「浅灰。」与「浅灰」等价
+        StringBuilder sb = new StringBuilder(s.length());
+        for (char c : s.toCharArray()) {
+            if (c >= '！' && c <= '～') c = (char) (c - 0xFEE0);
+            if (c == 0x3000) c = ' ';
+            if (Character.isWhitespace(c)) continue;
+            if ("，。、；：？！“”‘’（）【】《》,.;:?!\"'()[]{}<>-_/\\|".indexOf(c) >= 0) continue;
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
-    /**
-     * 提取文本的 bigram（相邻两字）集合。
-     * 例："蓝色水杯" → {蓝色, 色水, 水杯}。
-     * 用 Set 而非 List：相似度只关心"出现过哪些二元组"，不关心出现次数。
-     */
+    private static Set<Character> chars(String value) {
+        Set<Character> set = new HashSet<>();
+        for (char c : value.toCharArray()) set.add(c);
+        return set;
+    }
+
     private static Set<String> bigrams(String value) {
         Set<String> result = new HashSet<>();
         for (int i = 0; i + 1 < value.length(); i++) result.add(value.substring(i, i + 2));
         return result;
     }
 
-    /**
-     * 评分结果记录类（Java record：自动生成构造器/访问器/equals/hashCode）。
-     *
-     * @param score         综合置信度分数（0-100）
-     * @param lowConfidence 是否低置信度（<40），前端据此弹出"建议人工核验"提示
-     * @param reason        人类可读的评分理由，展示给发布人
-     */
-    public record Analysis(int score, boolean lowConfidence, String reason) {
+    public record Analysis(int score, boolean lowConfidence, String reason,
+                           boolean referenceHit, boolean referenceConflict, boolean copiedItemText) {
     }
 }

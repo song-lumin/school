@@ -7,6 +7,7 @@
           <el-radio-group v-model="activeTab">
             <el-radio-button value="info">我的资料</el-radio-button>
             <el-radio-button value="credits">积分台账</el-radio-button>
+            <el-radio-button value="lost">我的丢失</el-radio-button>
             <el-radio-button v-if="isNormalUser" value="cert">诚信证书</el-radio-button>
           </el-radio-group>
         </div>
@@ -37,6 +38,10 @@
           <el-descriptions-item v-if="isNormalUser" label="诚信积分">
             <el-tag type="warning">{{ userStore.userInfo.creditScore }}</el-tag>
           </el-descriptions-item>
+          <el-descriptions-item v-if="isNormalUser && (userStore.userInfo.misclaimCount ?? 0) > 0" label="误领次数">
+            <el-tag type="danger">{{ userStore.userInfo.misclaimCount }} 次</el-tag>
+            <span class="field-tip">认领物品与实际不符并被核实，不扣分但记录在案；累计满 3 次起，每次计次后 24 小时内不能提交新的认领</span>
+          </el-descriptions-item>
           <el-descriptions-item v-if="isNormalUser" label="光荣榜展示">
             <el-switch
               v-model="allowLeaderboard"
@@ -63,10 +68,20 @@
               <el-descriptions-item label="成功归还奖励（拾取者）" span="2">+3 分。失主现场核对无误、签字合影确认领取后，自动发放给招领发布人。</el-descriptions-item>
               <el-descriptions-item label="成功归还奖励（失主）" span="2">+1 分。失主现场确认领取后自动发放，鼓励及时认领。</el-descriptions-item>
               <el-descriptions-item label="转发推荐奖励" span="2">+1 分。把公开招领转发到某条寻物启事，若该启事发布者最终通过此转发链路认领成功，转发者自动获得 1 分（回滚规则同上）。</el-descriptions-item>
-              <el-descriptions-item label="扣分/回滚" span="2">虚假招领、举报成立、申诉判定发错实物：已发积分将回滚；答错防伪问题累计 3 次锁定 24 小时（不直接扣分，但会降低认领置信度）。</el-descriptions-item>
+              <el-descriptions-item label="扣分/回滚" span="2">
+                虚假招领、举报成立、申诉判定发错实物：已发积分将回滚；答错防伪问题累计 3 次锁定 24 小时（不直接扣分，但会降低认领置信度）。
+              </el-descriptions-item>
+              <el-descriptions-item label="误领限制" span="2">
+                取走的物品经核实与招领描述不符（误领，含冒领）计 1 次误领、不扣分；累计满 <b>3 次</b> 后，从最近一次计次起 <b>24 小时</b>内不能提交任何新的认领申请，到期自动解除。
+              </el-descriptions-item>
+              <el-descriptions-item label="积分下限与黑名单" span="2">
+                诚信积分最低扣至 <b>-5</b>，不会继续变负；扣到 -5 时账号自动进入黑名单（暂停登录、认领与发布，已发布招领不再接收新申请）。
+                如认为处理有误可向系统管理员申诉，管理员核实解封后积分清零重新计算。
+              </el-descriptions-item>
             </el-descriptions>
             <p style="color:#89958f;font-size:12px;margin:0">
               台账"类型"列对应：CHECK_ISSUE=巡检核对发的发布奖励；PICKUP_ISSUE=领取完成时的拾取者/失主奖励；FORWARD_REWARD=转发推荐奖励；带负数的为回滚/扣减。
+              误领次数不计分、只在「我的资料」里单独显示，不会出现在本台账的 0 分记录中。
             </p>
           </el-collapse-item>
         </el-collapse>
@@ -97,6 +112,41 @@
         </div>
       </template>
 
+      <template v-if="activeTab === 'lost'">
+        <el-alert
+          type="info"
+          :closable="false"
+          style="margin-bottom: 14px"
+          title="判为丢失的物品会自动在这里留一份档案：什么时候判丢、在哪个站点、现在到哪一步。你可以补上自己记得的丢失经过，也可以直接在档案里和站点对话，不用另外找联系方式。"
+        />
+        <el-table :data="myLost" v-loading="myLostLoading" style="width: 100%">
+          <el-table-column prop="title" label="物品" min-width="150" show-overflow-tooltip />
+          <el-table-column prop="pointName" label="保管站点" width="150" show-overflow-tooltip />
+          <el-table-column label="判丢时间" width="150">
+            <template #default="{ row }">{{ formatTime(row.lostAt) }}</template>
+          </el-table-column>
+          <el-table-column label="现在到哪一步" width="150">
+            <template #default="{ row }">
+              <el-tag size="small" :type="lostStageType(row)">{{ lostStage(row) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="我补的经过" min-width="200">
+            <template #default="{ row }">
+              <span v-if="row.selfSubmittedAt">{{ selfDigest(row) }}</span>
+              <span v-else class="field-tip" style="margin-left: 0">还没补，点右侧「档案与沟通」</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="150" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="openMyLost(row)">档案与沟通</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-if="!myLostLoading && !myLost.length" class="field-tip" style="margin-top: 12px">
+          目前没有你名下的丢失档案。如果东西被判丢了但这里看不到，说明站点档案里还没把你登记成失主，找站点核对一下即可。
+        </div>
+      </template>
+
       <template v-if="activeTab === 'cert'">
         <el-alert v-if="certNotice" type="info" :closable="false" style="margin-bottom:14px" :title="certNotice" />
         <div v-else-if="cert" style="text-align:center;padding:20px">
@@ -110,6 +160,68 @@
         <el-skeleton v-else :rows="5" />
       </template>
     </el-card>
+
+    <el-dialog v-model="myLostDialog" :title="`丢失档案 · ${myLostCurrent?.title || ''}`" width="720px" top="6vh">
+      <template v-if="myLostCurrent">
+        <el-descriptions :column="2" border size="small">
+          <el-descriptions-item label="保管站点">{{ myLostCurrent.pointName || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="判丢时间">{{ formatTime(myLostCurrent.lostAt) }}</el-descriptions-item>
+          <el-descriptions-item label="现在到哪一步">
+            <el-tag size="small" :type="lostStageType(myLostCurrent)">{{ lostStage(myLostCurrent) }}</el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item label="站点通知过我">{{ myLostCurrent.notifyCount || 0 }} 次</el-descriptions-item>
+          <el-descriptions-item label="判丢说明" :span="2">{{ myLostCurrent.lostReason || '—' }}</el-descriptions-item>
+          <el-descriptions-item v-if="myLostCurrent.takenAt" label="取走时间" :span="2">
+            {{ formatTime(myLostCurrent.takenAt) }}
+            <span v-if="myLostCurrent.takerName"> · 取走人 {{ myLostCurrent.takerName }}</span>
+          </el-descriptions-item>
+        </el-descriptions>
+
+        <div class="my-lost-block">
+          <div class="my-lost-title">我补的丢失经过</div>
+          <el-form label-width="86px" size="small">
+            <el-form-item label="丢失时间">
+              <el-date-picker
+                v-model="selfForm.selfLostAt"
+                type="datetime"
+                value-format="YYYY-MM-DDTHH:mm:ss"
+                placeholder="不记得可以留空"
+                style="width: 240px"
+              />
+            </el-form-item>
+            <el-form-item label="丢失地点">
+              <el-input v-model="selfForm.selfLostPlace" maxlength="255" placeholder="如：图书馆三楼自习区" />
+            </el-form-item>
+            <el-form-item label="丢失经过">
+              <el-input
+                v-model="selfForm.selfLostDesc"
+                type="textarea"
+                :rows="2"
+                maxlength="1000"
+                show-word-limit
+                placeholder="如：下午三点还在用，四点半离开时忘在桌上，杯身有贴纸。"
+              />
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" size="small" :loading="selfSaving" @click="saveSelf">保存到档案</el-button>
+              <span class="field-tip">保存后站点会收到提醒；这条经过会展示在站点的丢失档案里，方便核对。</span>
+            </el-form-item>
+          </el-form>
+        </div>
+
+        <div class="my-lost-block">
+          <div class="my-lost-title">和站点沟通</div>
+          <ItemChatPanel
+            :item-id="myLostCurrent.itemId"
+            :height="220"
+            :active="myLostDialog"
+            role-hint="这里说的话站点会收到站内信提醒，点位负责人和系统管理员都能看到并回复。"
+            placeholder="例如：我什么时候可以去取 / 需要带什么证件 / 这件确实是我的，特征是……"
+            tip="对话长期留存，结案之后也还在。"
+          />
+        </div>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="editDialogVisible" title="修改个人信息" width="500px">
       <el-form :model="editForm" label-width="100px">
@@ -150,14 +262,15 @@
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/stores/user'
-import { authApi, creditApi } from '@/api'
+import { authApi, creditApi, lostRecordApi } from '@/api'
+import ItemChatPanel from '@/components/ItemChatPanel.vue'
 import type { CreditLog } from '@/types'
 
 const userStore = useUserStore()
 
 const isNormalUser = computed(() => userStore.userInfo?.role === 'USER')
 
-const activeTab = ref<'info' | 'credits' | 'cert'>('info')
+const activeTab = ref<'info' | 'credits' | 'lost' | 'cert'>('info')
 const loading = ref(false)
 const editDialogVisible = ref(false)
 const passwordDialogVisible = ref(false)
@@ -186,6 +299,87 @@ const passwordForm = reactive({
   oldPassword: '',
   newPassword: ''
 })
+
+// ---- 我的丢失：判丢即留档，失主可补经过、可和站点对话 ----
+const myLost = ref<any[]>([])
+const myLostLoading = ref(false)
+const myLostDialog = ref(false)
+const myLostCurrent = ref<any>(null)
+const selfSaving = ref(false)
+const selfForm = reactive<{ selfLostAt: string | null; selfLostPlace: string; selfLostDesc: string }>({
+  selfLostAt: null,
+  selfLostPlace: '',
+  selfLostDesc: ''
+})
+
+const lostStage = (row: any) => {
+  if (!row) return ''
+  if (row.closeType === 'TAKEN') return '已交付失主'
+  if (row.closeType === 'VOIDED') return '结论被驳回'
+  if (row.closeType === 'ARCHIVED') return '确认找不回'
+  if (row.recoveredAt) return '已找回 · 等你去取'
+  return '站点查找中'
+}
+
+const lostStageType = (row: any): 'success' | 'warning' | 'info' | 'danger' => {
+  if (!row) return 'info'
+  if (row.closeType === 'TAKEN') return 'success'
+  if (row.closeType) return 'info'
+  if (row.recoveredAt) return 'warning'
+  return 'danger'
+}
+
+const selfDigest = (row: any) => {
+  if (!row) return ''
+  const parts: string[] = []
+  if (row.selfLostAt) parts.push(formatTime(row.selfLostAt) + ' 丢')
+  if (row.selfLostPlace) parts.push(row.selfLostPlace)
+  if (row.selfLostDesc) parts.push(row.selfLostDesc)
+  return parts.join(' · ')
+}
+
+const fetchMyLost = async () => {
+  myLostLoading.value = true
+  try {
+    const res = await lostRecordApi.mine()
+    myLost.value = res.code === 200 ? res.data || [] : []
+  } catch (e) {
+    console.error('加载我的丢失失败', e)
+  } finally {
+    myLostLoading.value = false
+  }
+}
+
+const openMyLost = (row: any) => {
+  myLostCurrent.value = row
+  selfForm.selfLostAt = row.selfLostAt || null
+  selfForm.selfLostPlace = row.selfLostPlace || ''
+  selfForm.selfLostDesc = row.selfLostDesc || ''
+  myLostDialog.value = true
+}
+
+const saveSelf = async () => {
+  if (!myLostCurrent.value) return
+  selfSaving.value = true
+  try {
+    const res = await lostRecordApi.updateSelf(myLostCurrent.value.itemId, {
+      selfLostAt: selfForm.selfLostAt || null,
+      selfLostPlace: selfForm.selfLostPlace || null,
+      selfLostDesc: selfForm.selfLostDesc || null
+    })
+    if (res.code !== 200) {
+      ElMessage.error(res.message || '保存失败')
+      return
+    }
+    ElMessage.success('已记进你的丢失档案，站点也收到了提醒')
+    myLostCurrent.value = res.data
+    await fetchMyLost()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.message || '保存失败')
+  } finally {
+    selfSaving.value = false
+  }
+}
 
 const formatTime = (time: string) => {
   if (!time) return '-'
@@ -296,6 +490,9 @@ watch(activeTab, (tab) => {
   if (tab === 'credits' && creditLogs.value.length === 0) {
     fetchCreditLogs()
   }
+  if (tab === 'lost') {
+    fetchMyLost()
+  }
   if (tab === 'cert') {
     if (!cert.value && !certNotice.value) fetchCert()
     if (leaderboard.value.length === 0) fetchLeaderboard()
@@ -343,5 +540,18 @@ onMounted(() => {
   display: flex;
   justify-content: flex-end;
   margin-top: 16px;
+}
+
+.my-lost-block {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px dashed #ebeef5;
+}
+
+.my-lost-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 10px;
+  color: #303133;
 }
 </style>

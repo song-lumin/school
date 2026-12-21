@@ -1,0 +1,12 @@
+SELECT '=== report_log ===' AS x;
+SELECT * FROM report_log ORDER BY id;
+SELECT '=== camera_log ===' AS x;
+SELECT * FROM camera_log ORDER BY id;
+SELECT '=== chat_message ===' AS x;
+SELECT * FROM chat_message ORDER BY id;
+SELECT '=== sys_message sample ===' AS x;
+SELECT * FROM sys_message ORDER BY id DESC LIMIT 6;
+SELECT '=== images json ===' AS x;
+SELECT id, images FROM found_item WHERE id IN (1,2,101);
+SELECT '=== drop_point ===' AS x;
+SELECT * FROM drop_point ORDER BY id;

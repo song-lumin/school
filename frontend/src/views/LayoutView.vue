@@ -16,19 +16,24 @@
           <el-menu-item index="/home">首页</el-menu-item>
           <el-menu-item index="/items">失物招领</el-menu-item>
           <el-menu-item index="/notices">寻物启事</el-menu-item>
-          <el-menu-item index="/claims" v-if="userStore.isLoggedIn">认领管理</el-menu-item>
-          <el-menu-item index="/feedback" v-if="userStore.isLoggedIn">反馈中心</el-menu-item>
-
-
+          <el-menu-item index="/claims" v-if="userStore.isLoggedIn && !userStore.isAdmin && !userStore.isPointAdmin">认领管理</el-menu-item>
+          <el-menu-item index="/feedback" v-if="userStore.isLoggedIn && !userStore.isAdmin && !userStore.isPointAdmin">反馈中心</el-menu-item>
           <el-menu-item index="/point-admin" v-if="userStore.isPointAdmin || userStore.isAdmin">
             点位工作台<span class="admin-badge" v-if="userStore.isAdmin">管</span>
           </el-menu-item>
           <el-menu-item index="/admin" v-if="userStore.isAdmin">
             管理工作台<span class="admin-badge">系统</span>
           </el-menu-item>
+          <el-menu-item index="/messages" v-if="userStore.isLoggedIn" class="menu-messages">
+            消息中心<span class="msg-menu-badge" v-if="unreadCount > 0">{{ unreadCount }}</span>
+          </el-menu-item>
         </el-menu>
         <div class="header-right">
+          <span class="build-tag" title="看到这个标记说明加载的是最新构建">新版 v2</span>
           <template v-if="userStore.isLoggedIn">
+            <el-badge :value="unreadCount" :max="99" :hidden="unreadCount === 0" class="msg-bell">
+              <el-icon :size="19" @click="$router.push('/messages')"><Bell /></el-icon>
+            </el-badge>
             <el-dropdown @command="handleCommand">
               <span class="user-info">
                 <el-icon><User /></el-icon>
@@ -61,17 +66,80 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
-import { authApi } from '@/api'
+import { authApi, messageApi } from '@/api'
 
 const router = useRouter()
 const route = useRoute()
 const userStore = useUserStore()
 
 const activeMenu = computed(() => route.path)
+
+// 站内消息未读角标
+const unreadCount = ref(0)
+let unreadTimer: number | undefined
+
+const refreshUnread = async () => {
+  if (!userStore.isLoggedIn) {
+    unreadCount.value = 0
+    return
+  }
+  try {
+    const res = await messageApi.unreadCount()
+    unreadCount.value = Number(res.data?.count || 0)
+  } catch (e) {
+    // 静默失败：未登录或后端未就绪时不打扰用户
+  }
+}
+
+// 空闲时预取常用页面的代码包：点菜单时不用等下载，切换几乎瞬时
+const prefetchPages = () => {
+  const jobs: Array<() => Promise<unknown>> = [
+    () => import('@/views/ItemListView.vue'),
+    () => import('@/views/LostNoticeListView.vue')
+  ]
+  if (userStore.isAdmin) {
+    jobs.push(() => import('@/views/AdminView.vue'), () => import('@/views/PointAdminView.vue'))
+  } else if (userStore.isPointAdmin) {
+    jobs.push(() => import('@/views/PointAdminView.vue'))
+  } else if (userStore.isLoggedIn) {
+    jobs.push(() => import('@/views/FeedbackView.vue'), () => import('@/views/ClaimListView.vue'))
+  }
+  if (userStore.isLoggedIn) {
+    jobs.push(() => import('@/views/MessageView.vue'))
+  }
+  const run = (i: number) => {
+    if (i >= jobs.length) return
+    try {
+      jobs[i]().catch(() => {}).finally(() => window.setTimeout(() => run(i + 1), 150))
+    } catch (e) {
+      window.setTimeout(() => run(i + 1), 150)
+    }
+  }
+  run(0)
+}
+
+const runWhenIdle = (cb: () => void) => {
+  const w = window as any
+  if (typeof w.requestIdleCallback === 'function') {
+    w.requestIdleCallback(cb, { timeout: 1500 })
+  } else {
+    window.setTimeout(cb, 500)
+  }
+}
+
+onMounted(() => {
+  refreshUnread()
+  unreadTimer = window.setInterval(refreshUnread, 60000)
+  runWhenIdle(prefetchPages)
+})
+
+onUnmounted(() => {
+  if (unreadTimer) window.clearInterval(unreadTimer)
+})
 
 const handleCommand = async (command: string) => {
   if (command === 'logout') {
@@ -163,6 +231,10 @@ const handleCommand = async (command: string) => {
   font-size: 13px;
 }
 
+.header-menu :deep(.menu-messages) {
+  margin-left: 0;
+}
+
 .admin-badge {
   display: inline-block;
   margin-left: 4px;
@@ -178,6 +250,31 @@ const handleCommand = async (command: string) => {
 .header-menu :deep(.el-menu-item.is-active) {
   color: #26745c;
   border-bottom-width: 2px;
+}
+
+.msg-bell {
+  cursor: pointer;
+  color: #5b6961;
+  padding: 0 10px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+}
+
+.msg-bell:hover {
+  color: #26745c;
+}
+
+.msg-menu-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 16px;
+  color: #fff;
+  background: #c0392b;
+  border-radius: 3px;
+  vertical-align: middle;
 }
 
 .header-right {
@@ -220,17 +317,36 @@ const handleCommand = async (command: string) => {
   font-size: 12px;
 }
 
+.build-tag {
+  font-size: 12px;
+  line-height: 1;
+  color: #5f6b7d;
+  background: #eef2f7;
+  border: 1px solid #dde4ee;
+  border-radius: 10px;
+  padding: 5px 9px;
+  margin-right: 12px;
+  white-space: nowrap;
+}
+
 .layout-footer p {
   margin: 0;
 }
 
+/* 窄屏：菜单换行铺开，全部可见可点（原来横向滚动会把右侧菜单裁掉、点了没反应） */
 @media (max-width: 1100px) {
-  .header-content { flex-wrap: wrap; padding: 0 20px 8px; }
-  .logo { min-height: 62px; }
+  .header-content { flex-wrap: wrap; padding: 0 16px 6px; }
+  .logo { min-height: 58px; }
   .header-right { margin-left: auto; }
-  .header-menu { order: 3; flex-basis: 100%; overflow-x: auto; overflow-y: hidden; }
-  .header-menu :deep(.el-menu) { width: max-content; }
-  .header-menu :deep(.el-menu-item) { height: 42px; line-height: 42px; }
+  /* .header-menu 本身就是 el-menu 那个元素，wrap 要写在它自己身上（写后代选择器不生效） */
+  .header-menu { order: 3; flex-basis: 100%; width: 100%; overflow: visible; border-bottom: none;
+    height: auto; flex-wrap: wrap; }
+  .header-menu :deep(.el-menu-item) { flex: 0 0 auto; }
+  .header-menu :deep(.el-menu-item) { height: 42px; line-height: 42px; padding: 0 13px;
+    font-size: 13px; border-bottom: 2px solid transparent; }
+  .header-menu :deep(.el-menu-item.is-active) { border-bottom-color: #26745c; }
+
+  .header-menu :deep(.el-menu--horizontal) { overflow: visible; }
 }
 
 @media (max-width: 640px) {
